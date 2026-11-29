@@ -1177,6 +1177,15 @@ async function ensureUserKey(
 
 // ---------------------------------------------------- ensureBranchProtection
 
+/** A required status check context. Forgejo matches each one as a glob and
+ *  skips one that does not compile (it only logs an error), so a stray
+ *  bracket or brace would silently drop the check: refuse them, and the
+ *  backslash, and keep * and ?. */
+const StatusContext = z.string().min(1).max(255).regex(
+  /^[^[\]{}\\\n\r]+$/,
+  "status check context: no brackets, braces, backslashes or line breaks (* and ? match like a glob)",
+);
+
 const EnsureBranchProtectionArgs = z.object({
   owner: Username.describe(
     "Owner of the repositories (may be a site administrator)",
@@ -1196,6 +1205,18 @@ const EnsureBranchProtectionArgs = z.object({
   dismissStaleApprovals: z.boolean().optional().describe(
     "Dismiss approvals when new commits are pushed; left as is when not given",
   ),
+  requiredApprovals: z.number().int().min(0).max(100).optional().describe(
+    "Approvals a pull request needs before it can merge (0: none); left as is when not given",
+  ),
+  approvalsAllowlist: z.array(Username).optional().describe(
+    "Users whose approvals count; an empty list lets the approval of any writer count; left as is when not given",
+  ),
+  statusChecks: z.record(Slug, z.array(StatusContext).max(50))
+    .optional().describe(
+      "Required status checks per repository: repository name to context names (* and ? match like a glob), " +
+        'e.g. {"ai-infra": ["images / build (runner-pool) (pull_request)"]}. Each named repository must be selected; ' +
+        "an empty list turns status checks off. Repositories not named keep their status checks",
+    ),
   dryRun: DryRun,
 });
 type EnsureBranchProtectionArgsT = z.infer<typeof EnsureBranchProtectionArgs>;
@@ -1209,12 +1230,17 @@ const ProtectionRecord = z.object({
   pushAllowlist: z.array(z.string()),
   mergeAllowlist: z.array(z.string()),
   dismissStaleApprovals: z.boolean().nullable(),
+  requiredApprovals: z.number().nullable(),
+  approvalsAllowlist: z.array(z.string()).nullable(),
   repos: z.array(z.object({
     repo: z.string(),
     created: z.boolean().describe("True when the rule did not exist before"),
     changes: z.array(z.string()).describe("Settings that differ (or differed)"),
+    statusChecksSet: z.boolean().describe(
+      "True when this run sets the status checks (statusChecks names the repository); false: kept as they are",
+    ),
     statusCheckContexts: z.array(z.string()).describe(
-      "Status checks of the rule, read and kept as they are",
+      "Required status checks of the rule (read back after a write); empty when status checks are off",
     ),
     state: z.enum(["present", "planned", "applied"]),
   })),
@@ -1231,7 +1257,11 @@ const ApiProtection = z.object({
   enable_merge_whitelist: z.boolean(),
   merge_whitelist_usernames: z.array(z.string()).nullable().optional(),
   dismiss_stale_approvals: z.boolean().optional().default(false),
+  enable_status_check: z.boolean().optional().default(false),
   status_check_contexts: z.array(z.string()).nullable().optional(),
+  required_approvals: z.number().int().optional().default(0),
+  enable_approvals_whitelist: z.boolean().optional().default(false),
+  approvals_whitelist_username: z.array(z.string()).nullable().optional(),
 });
 type ApiProtectionT = z.infer<typeof ApiProtection>;
 
@@ -1254,10 +1284,18 @@ function sameSet(a: string[] | null | undefined, b: string[]): boolean {
   return sameScopes(a ?? [], b);
 }
 
-/** The settings that differ between Forgejo's rule and the wanted one. */
+/** The status checks Forgejo enforces for a rule: none when they are off. */
+function activeChecks(p: ApiProtectionT | null): string[] {
+  return p?.enable_status_check ? p.status_check_contexts ?? [] : [];
+}
+
+/** The settings that differ between Forgejo's rule and the wanted one.
+ *  `checks` is the wanted status check list of this repository, or
+ *  undefined when the run keeps the status checks. */
 function protectionChanges(
   have: ApiProtectionT | null,
   want: EnsureBranchProtectionArgsT,
+  checks: string[] | undefined,
 ): string[] {
   if (!have) return ["createRule"];
   const out: string[] = [];
@@ -1282,13 +1320,38 @@ function protectionChanges(
     want.dismissStaleApprovals !== undefined &&
     have.dismiss_stale_approvals !== want.dismissStaleApprovals
   ) out.push("dismissStaleApprovals");
+  if (
+    want.requiredApprovals !== undefined &&
+    have.required_approvals !== want.requiredApprovals
+  ) out.push("requiredApprovals");
+  if (want.approvalsAllowlist !== undefined) {
+    const on = want.approvalsAllowlist.length > 0;
+    if (have.enable_approvals_whitelist !== on) {
+      out.push("approvalsAllowlistOn");
+    }
+    if (
+      on &&
+      !sameSet(have.approvals_whitelist_username, want.approvalsAllowlist)
+    ) out.push("approvalsAllowlist");
+  }
+  if (checks !== undefined) {
+    const on = checks.length > 0;
+    if (have.enable_status_check !== on) out.push("statusChecksOn");
+    if (on && !sameSet(have.status_check_contexts, checks)) {
+      out.push("statusChecks");
+    }
+  }
   return out;
 }
 
 /** The Forgejo body for the wanted rule. Forgejo's API names the allowlists
- *  "whitelist"; this extension does not. Status checks are not sent, so
- *  Forgejo keeps them. */
-function protectionBody(want: EnsureBranchProtectionArgsT) {
+ *  "whitelist"; this extension does not. Settings that are not given are not
+ *  sent, so Forgejo keeps them; status checks are sent only for a repository
+ *  that `checks` names. */
+function protectionBody(
+  want: EnsureBranchProtectionArgsT,
+  checks: string[] | undefined,
+) {
   const mergeOn = want.mergeAllowlist.length > 0;
   const body: Record<string, unknown> = {
     enable_push: want.directPush !== "denied",
@@ -1302,6 +1365,17 @@ function protectionBody(want: EnsureBranchProtectionArgsT) {
   };
   if (want.dismissStaleApprovals !== undefined) {
     body.dismiss_stale_approvals = want.dismissStaleApprovals;
+  }
+  if (want.requiredApprovals !== undefined) {
+    body.required_approvals = want.requiredApprovals;
+  }
+  if (want.approvalsAllowlist !== undefined) {
+    body.enable_approvals_whitelist = want.approvalsAllowlist.length > 0;
+    body.approvals_whitelist_username = want.approvalsAllowlist;
+  }
+  if (checks !== undefined) {
+    body.enable_status_check = checks.length > 0;
+    body.status_check_contexts = checks;
   }
   return body;
 }
@@ -1329,13 +1403,31 @@ async function ensureBranchProtection(
   }
   const sel = await selectRepos(c, args.owner, args.repos, args.exclude);
   blockers.push(...sel.blockers);
-  // Forgejo silently drops an allowlist user without write access, so each
-  // one must exist and be the owner or a writer, on every repository.
-  const listed = [...new Set([...args.pushAllowlist, ...args.mergeAllowlist])]
-    .filter((u) => u !== args.owner);
-  const known = new Set<string>();
-  for (const u of listed) {
-    if (await getUser(c, u)) known.add(u);
+  const checksFor = (repo: string): string[] | undefined =>
+    args.statusChecks && Object.hasOwn(args.statusChecks, repo)
+      ? args.statusChecks[repo]
+      : undefined;
+  // A name that is not selected (a typo, or a skipped repository) would
+  // leave that repository without the checks the caller wants.
+  for (const repo of Object.keys(args.statusChecks ?? {})) {
+    if (!sel.names.includes(repo)) {
+      blockers.push(
+        `statusChecks names ${repo}, which is not a selected repository`,
+      );
+    }
+  }
+  // Forgejo silently drops a push or merge allowlist user without write
+  // access, and an approvals allowlist user without read access, so each one
+  // must exist and have that access (or be the owner), on every repository.
+  const needs = new Map<string, "write" | "read">();
+  for (const u of args.approvalsAllowlist ?? []) needs.set(u, "read");
+  for (const u of [...args.pushAllowlist, ...args.mergeAllowlist]) {
+    needs.set(u, "write");
+  }
+  needs.delete(args.owner);
+  const known = new Map<string, "write" | "read">();
+  for (const [u, level] of needs) {
+    if (await getUser(c, u)) known.set(u, level);
     else blockers.push(`allowlist user ${u} does not exist`);
   }
 
@@ -1343,22 +1435,27 @@ async function ensureBranchProtection(
   const rows: Row[] = [];
   const before = new Map<string, ApiProtectionT | null>();
   for (const repo of sel.names) {
-    for (const u of known) {
+    for (const [u, level] of known) {
       const p = await collaboratorPermission(c, args.owner, repo, u);
-      if (p !== "write" && p !== "admin" && p !== "owner") {
+      const ok = level === "read"
+        ? p === "read" || p === "write" || p === "admin" || p === "owner"
+        : p === "write" || p === "admin" || p === "owner";
+      if (!ok) {
         blockers.push(
-          `allowlist user ${u} has no write access to ${args.owner}/${repo}`,
+          `allowlist user ${u} has no ${level} access to ${args.owner}/${repo}`,
         );
       }
     }
     const have = await getProtection(c, args.owner, repo, args.rule);
     before.set(repo, have);
-    const changes = protectionChanges(have, args);
+    const checks = checksFor(repo);
+    const changes = protectionChanges(have, args, checks);
     rows.push({
       repo,
       created: false,
       changes,
-      statusCheckContexts: have?.status_check_contexts ?? [],
+      statusChecksSet: checks !== undefined,
+      statusCheckContexts: checks ?? activeChecks(have),
       state: changes.length ? "planned" : "present",
     });
   }
@@ -1373,6 +1470,8 @@ async function ensureBranchProtection(
     pushAllowlist: args.pushAllowlist,
     mergeAllowlist: args.mergeAllowlist,
     dismissStaleApprovals: args.dismissStaleApprovals ?? null,
+    requiredApprovals: args.requiredApprovals ?? null,
+    approvalsAllowlist: args.approvalsAllowlist ?? null,
     repos: rows,
     skipped: sel.skipped,
     blockers,
@@ -1398,6 +1497,7 @@ async function ensureBranchProtection(
   for (const row of rows) {
     if (row.state !== "planned") continue;
     const have = before.get(row.repo) ?? null;
+    const checks = checksFor(row.repo);
     const base = `/repos/${seg(args.owner)}/${
       seg(row.repo)
     }/branch_protections`;
@@ -1405,19 +1505,19 @@ async function ensureBranchProtection(
       await c.expect({
         method: "POST",
         path: base,
-        body: { rule_name: args.rule, ...protectionBody(args) },
+        body: { rule_name: args.rule, ...protectionBody(args, checks) },
       }, [201]);
     } else {
       await c.expect({
         method: "PATCH",
         path: `${base}/${seg(args.rule)}`,
-        body: protectionBody(args),
+        body: protectionBody(args, checks),
       }, [200]);
     }
     const after = await getProtection(c, args.owner, row.repo, args.rule);
     const where = `${args.owner}/${row.repo}:${args.rule}`;
     if (!after) throw new Error(`${where} rule is missing after the write`);
-    const left = protectionChanges(after, args);
+    const left = protectionChanges(after, args, checks);
     if (left.length) {
       throw new Error(
         `${where} check failed: ${
@@ -1426,13 +1526,14 @@ async function ensureBranchProtection(
       );
     }
     if (
-      have &&
-      !sameSet(after.status_check_contexts, have.status_check_contexts ?? [])
+      checks === undefined && have &&
+      (after.enable_status_check !== have.enable_status_check ||
+        !sameSet(after.status_check_contexts, have.status_check_contexts ?? []))
     ) {
       throw new Error(`${where} check failed: the status checks changed`);
     }
     row.created = !have;
-    row.statusCheckContexts = after.status_check_contexts ?? [];
+    row.statusCheckContexts = activeChecks(after);
     row.state = "applied";
   }
   const h = await ctx.writeResource("protection", dataName, record("applied"));
@@ -1672,7 +1773,7 @@ async function ensureMergeStyles(
 /** The `@dmc/forgejo/admin` model. */
 export const model = {
   type: "@dmc/forgejo/admin",
-  version: "2026.11.28.3",
+  version: "2026.11.28.4",
   globalArguments: ForgejoConnectionArgs,
   upgrades: [
     {
@@ -1691,6 +1792,12 @@ export const model = {
       toVersion: "2026.11.28.3",
       description:
         "Additive: new method ensureMergeStyles (allowed merge styles, default style, rebase update and delete-branch-after-merge on many repositories) with the mergeStyles resource. No argument changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.11.28.4",
+      description:
+        "Additive: ensureBranchProtection takes requiredApprovals, approvalsAllowlist and statusChecks (per repository); each is left as is when not given. Its record adds requiredApprovals, approvalsAllowlist and statusChecksSet per repository, and statusCheckContexts now lists only the checks Forgejo enforces. No global argument changes",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1829,8 +1936,10 @@ export const model = {
     },
     ensureBranchProtection: {
       description:
-        "Make or change the protection rule of one branch on many repositories of one owner (a list, or all with exclude; archived repositories and mirrors are skipped and reported): direct push denied (pull requests only), limited to a push allowlist, or allowed; a merge allowlist (an empty list lets any writer merge); and, when given, dismiss stale approvals. " +
-        "Status checks and all other settings are kept. Each allowlist user must be the owner or have write access, because Forgejo silently drops other users; each rule is read back and must match. Reads every repository first and changes none while any blocker exists. Repository admins still bypass the rule (apply_to_admins is not changed). Never deletes a rule. One record per run. " +
+        "Make or change the protection rule of one branch on many repositories of one owner (a list, or all with exclude; archived repositories and mirrors are skipped and reported): direct push denied (pull requests only), limited to a push allowlist, or allowed; a merge allowlist (an empty list lets any writer merge); and, when given, dismiss stale approvals, the number of required approvals, " +
+        "an approvals allowlist (only these users' approvals count; with none, the approval of any writer counts), and the required status checks of each named repository. " +
+        "Settings that are not given are kept, and so are the status checks of repositories that statusChecks does not name. A scheduled merge (Merge when checks succeed) waits for the required approvals and status checks. " +
+        "Each push or merge allowlist user must be the owner or have write access, and each approvals allowlist user read access, because Forgejo silently drops other users; each rule is read back and must match. Reads every repository first and changes none while any blocker exists. Repository admins still bypass the rule (apply_to_admins is not changed). Never deletes a rule. One record per run. " +
         "Dry run by default; a blocker fails the run. " +
         "Needs: a token with admin access to the repository (a site administrator's token with write:repository and read:user).",
       arguments: EnsureBranchProtectionArgs,

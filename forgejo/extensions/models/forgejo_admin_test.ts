@@ -63,6 +63,7 @@ class FakeForgejo {
   protections = new Map<string, Record<string, unknown>>();
   /** Fault switch: drop merge allowlist users on write. */
   dropMergeAllowlist = false;
+  dropApprovalsAllowlist = false;
   keys = new Map<
     string,
     {
@@ -238,6 +239,7 @@ class FakeForgejo {
       const b = (body ?? {}) as Record<string, unknown>;
       const fix = (r: Record<string, unknown>) => {
         if (this.dropMergeAllowlist) r.merge_whitelist_usernames = [];
+        if (this.dropApprovalsAllowlist) r.approvals_whitelist_username = [];
         if (r.enable_push === false) r.enable_push_whitelist = false;
         return r;
       };
@@ -249,7 +251,11 @@ class FakeForgejo {
           enable_merge_whitelist: false,
           merge_whitelist_usernames: [],
           dismiss_stale_approvals: false,
+          enable_status_check: false,
           status_check_contexts: [],
+          required_approvals: 0,
+          enable_approvals_whitelist: false,
+          approvals_whitelist_username: [],
           ...b,
         });
         this.protections.set(`${key}:${b.rule_name}`, r);
@@ -1141,7 +1147,11 @@ function existingRule(fj: FakeForgejo, repo: string, extra = {}) {
     enable_merge_whitelist: false,
     merge_whitelist_usernames: [],
     dismiss_stale_approvals: false,
+    enable_status_check: true,
     status_check_contexts: ["test / test (pull_request)"],
+    required_approvals: 0,
+    enable_approvals_whitelist: false,
+    approvals_whitelist_username: [],
     ...extra,
   });
 }
@@ -1170,9 +1180,16 @@ Deno.test("ensureBranchProtection makes a missing rule and updates an existing o
     merge_whitelist_usernames: ["dmc"],
     dismiss_stale_approvals: true,
   });
-  // Status checks are never sent, so Forgejo keeps them.
-  assertFalse("status_check_contexts" in (writes[1].body as object));
-  assertFalse("enable_status_check" in (writes[1].body as object));
+  // Settings that are not given are not sent, so Forgejo keeps them.
+  for (
+    const k of [
+      "status_check_contexts",
+      "enable_status_check",
+      "required_approvals",
+      "enable_approvals_whitelist",
+      "approvals_whitelist_username",
+    ]
+  ) assertFalse(k in (writes[1].body as object), k);
   assertEquals(
     fj.protections.get("dmc/swamp-extensions:main")!.status_check_contexts,
     ["test / test (pull_request)"],
@@ -1190,6 +1207,259 @@ Deno.test("ensureBranchProtection makes a missing rule and updates an existing o
     "dismissStaleApprovals",
   ]);
   assertEquals(rows[1].statusCheckContexts, ["test / test (pull_request)"]);
+  assertEquals(rows[1].statusChecksSet, false);
+  assertEquals(w[0].data.requiredApprovals, null);
+  assertEquals(w[0].data.approvalsAllowlist, null);
+});
+
+const IMAGE_CHECKS = [
+  "images / build (forgejo-runner) (pull_request)",
+  "images / build (runner-pool) (pull_request)",
+];
+
+Deno.test("ensureBranchProtection sets approvals for all and status checks only for named repos", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "ai-infra");
+  withRepo(fj, "dmc", "swamp-extensions");
+  existingRule(fj, "ai-infra", { enable_status_check: false });
+  existingRule(fj, "swamp-extensions");
+  await model.methods.ensureBranchProtection.execute(
+    {
+      ...protArgs,
+      requiredApprovals: 1,
+      approvalsAllowlist: ["dmc"],
+      statusChecks: { "ai-infra": IMAGE_CHECKS },
+      dryRun: false,
+      _fetch: fj.fetcher,
+    },
+    context,
+  );
+  const writes = fj.writes();
+  assertEquals(writes.map((c) => c.path), [
+    "/repos/dmc/ai-infra/branch_protections/main",
+    "/repos/dmc/swamp-extensions/branch_protections/main",
+  ]);
+  const ai = writes[0].body as Record<string, unknown>;
+  assertEquals(ai.required_approvals, 1);
+  assertEquals(ai.enable_approvals_whitelist, true);
+  assertEquals(ai.approvals_whitelist_username, ["dmc"]);
+  assertEquals(ai.enable_status_check, true);
+  assertEquals(ai.status_check_contexts, IMAGE_CHECKS);
+  const se = writes[1].body as Record<string, unknown>;
+  assertEquals(se.required_approvals, 1);
+  assertFalse("status_check_contexts" in se);
+  assertFalse("enable_status_check" in se);
+  assertEquals(
+    fj.protections.get("dmc/swamp-extensions:main")!.status_check_contexts,
+    ["test / test (pull_request)"],
+  );
+  const w = getWrittenResources()[0].data;
+  assertEquals(w.requiredApprovals, 1);
+  assertEquals(w.approvalsAllowlist, ["dmc"]);
+  const rows = w.repos as Record<string, unknown>[];
+  assertEquals(rows[0].changes, [
+    "mergeAllowlistOn",
+    "mergeAllowlist",
+    "dismissStaleApprovals",
+    "requiredApprovals",
+    "approvalsAllowlistOn",
+    "approvalsAllowlist",
+    "statusChecksOn",
+    "statusChecks",
+  ]);
+  assertEquals(rows[0].statusChecksSet, true);
+  assertEquals(rows[0].statusCheckContexts, IMAGE_CHECKS);
+  assertEquals(rows[1].statusChecksSet, false);
+  assertEquals(rows[1].statusCheckContexts, ["test / test (pull_request)"]);
+});
+
+Deno.test("ensureBranchProtection reports matching approvals and status checks unchanged", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "ai-infra");
+  existingRule(fj, "ai-infra", {
+    enable_merge_whitelist: true,
+    merge_whitelist_usernames: ["dmc"],
+    dismiss_stale_approvals: true,
+    required_approvals: 1,
+    enable_approvals_whitelist: true,
+    approvals_whitelist_username: ["dmc"],
+    status_check_contexts: [...IMAGE_CHECKS].reverse(),
+  });
+  await model.methods.ensureBranchProtection.execute(
+    {
+      ...protArgs,
+      repos: ["ai-infra"],
+      requiredApprovals: 1,
+      approvalsAllowlist: ["dmc"],
+      statusChecks: { "ai-infra": IMAGE_CHECKS },
+      dryRun: false,
+      _fetch: fj.fetcher,
+    },
+    context,
+  );
+  assertEquals(fj.writes(), []);
+  assertEquals(getWrittenResources()[0].data.status, "unchanged");
+});
+
+Deno.test("ensureBranchProtection turns status checks off with an empty list, and an empty approvals allowlist off", async () => {
+  const { fj, context } = setup();
+  withRepo(fj, "dmc", "ai-infra");
+  existingRule(fj, "ai-infra", {
+    enable_approvals_whitelist: true,
+    approvals_whitelist_username: ["dmc"],
+  });
+  await model.methods.ensureBranchProtection.execute(
+    {
+      ...protArgs,
+      repos: ["ai-infra"],
+      approvalsAllowlist: [],
+      statusChecks: { "ai-infra": [] },
+      dryRun: false,
+      _fetch: fj.fetcher,
+    },
+    context,
+  );
+  const body = fj.writes()[0].body as Record<string, unknown>;
+  assertEquals(body.enable_status_check, false);
+  assertEquals(body.status_check_contexts, []);
+  assertEquals(body.enable_approvals_whitelist, false);
+  const r = fj.protections.get("dmc/ai-infra:main")!;
+  assertEquals(r.enable_status_check, false);
+  assertEquals(r.enable_approvals_whitelist, false);
+});
+
+Deno.test("ensureBranchProtection blocks statusChecks for a repository that is not selected", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "ai-infra");
+  withRepo(fj, "dmc", "old", { archived: true });
+  for (const name of ["ai-infr", "old"]) {
+    await assertRejects(
+      () =>
+        model.methods.ensureBranchProtection.execute(
+          {
+            ...protArgs,
+            repos: "all",
+            statusChecks: { [name]: IMAGE_CHECKS },
+            dryRun: false,
+            _fetch: fj.fetcher,
+          },
+          context,
+        ),
+      Error,
+      `statusChecks names ${name}, which is not a selected repository`,
+    );
+  }
+  assertEquals(fj.writes(), []);
+  assertEquals(getWrittenResources().length, 2);
+});
+
+Deno.test("ensureBranchProtection needs read access for an approvals allowlist user", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "ai-infra");
+  withRepo(fj, "dmc", "swamp-extensions");
+  fj.addUser("reviewer");
+  fj.collaborators.set("dmc/ai-infra", new Map([["reviewer", "read"]]));
+  await assertRejects(
+    () =>
+      model.methods.ensureBranchProtection.execute(
+        {
+          ...protArgs,
+          approvalsAllowlist: ["reviewer"],
+          dryRun: false,
+          _fetch: fj.fetcher,
+        },
+        context,
+      ),
+    Error,
+    "blocked",
+  );
+  assertEquals(fj.writes(), []);
+  const blockers = getWrittenResources()[0].data.blockers as string[];
+  assertEquals(blockers, [
+    "allowlist user reviewer has no read access to dmc/swamp-extensions",
+  ]);
+  // Read access on every repository is enough for an approvals allowlist.
+  fj.collaborators.set("dmc/swamp-extensions", new Map([["reviewer", "read"]]));
+  await model.methods.ensureBranchProtection.execute(
+    {
+      ...protArgs,
+      approvalsAllowlist: ["reviewer"],
+      dryRun: false,
+      _fetch: fj.fetcher,
+    },
+    context,
+  );
+  assertEquals(fj.writes().length, 2);
+  // The same user in the merge allowlist needs write access.
+  await assertRejects(
+    () =>
+      model.methods.ensureBranchProtection.execute(
+        {
+          ...protArgs,
+          mergeAllowlist: ["dmc", "reviewer"],
+          approvalsAllowlist: ["reviewer"],
+          dryRun: true,
+          _fetch: fj.fetcher,
+        },
+        context,
+      ),
+    Error,
+    "reviewer has no write access to dmc/ai-infra",
+  );
+});
+
+Deno.test("ensureBranchProtection fails when Forgejo drops approvals allowlist users", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "ai-infra");
+  fj.dropApprovalsAllowlist = true;
+  fj.addUser("reviewer");
+  fj.collaborators.set("dmc/ai-infra", new Map([["reviewer", "write"]]));
+  await assertRejects(
+    () =>
+      model.methods.ensureBranchProtection.execute(
+        {
+          ...protArgs,
+          repos: ["ai-infra"],
+          approvalsAllowlist: ["reviewer"],
+          dryRun: false,
+          _fetch: fj.fetcher,
+        },
+        context,
+      ),
+    Error,
+    "approvalsAllowlist still differ",
+  );
+  assertEquals(getWrittenResources(), []);
+});
+
+Deno.test("ensureBranchProtection schema refuses bad approvals and status check names", () => {
+  const A = model.methods.ensureBranchProtection.arguments;
+  const base = { ...protArgs, dryRun: true };
+  assertFalse(A.safeParse({ ...base, requiredApprovals: -1 }).success);
+  assertFalse(A.safeParse({ ...base, requiredApprovals: 1.5 }).success);
+  assertFalse(
+    A.safeParse({ ...base, statusChecks: { "Ai_Infra": ["x"] } }).success,
+  );
+  assertFalse(
+    A.safeParse({ ...base, statusChecks: { "ai-infra": [""] } }).success,
+  );
+  assertFalse(A.safeParse({ ...base, approvalsAllowlist: ["Not Ok"] }).success);
+  // Forgejo skips a context glob that does not compile, so refuse the
+  // characters that can break one.
+  for (const bad of ["images [x", "a{b", "a\\b", "a\nb", "a]"]) {
+    assertFalse(
+      A.safeParse({ ...base, statusChecks: { "ai-infra": [bad] } }).success,
+      bad,
+    );
+  }
+  assert(
+    A.safeParse({ ...base, statusChecks: { "ai-infra": ["images / *"] } })
+      .success,
+  );
+  assert(
+    A.safeParse({ ...base, statusChecks: { "ai-infra": IMAGE_CHECKS } })
+      .success,
+  );
 });
 
 Deno.test("ensureBranchProtection with all covers every owned repo", async () => {
