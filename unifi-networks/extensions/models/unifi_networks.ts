@@ -239,6 +239,35 @@ const DnsRecordChangeSchema = z.object({
   records: z.array(DnsRecordResultSchema),
 });
 
+/** A policy as setPolicy wants it; it has no id or index before a create. */
+const DesiredPolicySchema = PolicySchema.extend({
+  id: z.string().optional(),
+  index: z.number().optional(),
+});
+
+const FirewallPolicyChangeSchema = z.object({
+  ranAt: z.string(),
+  mode: z.enum(["local", "cloud"]),
+  target: z.string(),
+  consoleId: z.string().optional(),
+  consoleShortname: z.string().optional(),
+  siteId: z.string(),
+  siteName: z.string(),
+  dryRun: z.boolean(),
+  name: z.string(),
+  action: z.enum(["create", "update", "unchanged"]),
+  policyId: z.string().optional(),
+  current: PolicySchema.optional().describe(
+    "The policy before the run (update/unchanged only)",
+  ),
+  desired: DesiredPolicySchema.describe("The policy as this run sets it"),
+  applied: z.boolean().describe("True when this run sent the create/update"),
+  verified: z.boolean().optional().describe(
+    "Live runs: re-read shows exactly one policy with this name, matching " +
+      "the desired one, and no other field changed",
+  ),
+});
+
 const PortNetworkSchema = z.object({
   networkId: z.string(),
   networkName: z.string(),
@@ -1038,6 +1067,300 @@ export function planDnsARecords(
   return plans;
 }
 
+// ── firewall policies (pure, unit-tested) ─────────────────────────────────────
+
+export type PolicyProtocol = "all" | "tcp" | "udp" | "tcp_udp";
+export type PolicyIpVersion = "IPV4" | "IPV6" | "IPV4_AND_IPV6";
+
+/** The firewall policy setPolicy should leave in place, by name. */
+export interface FirewallPolicyRequest {
+  name: string;
+  sourceZone: string;
+  destinationZone: string;
+  action: "ALLOW" | "BLOCK" | "REJECT";
+  /** ALLOW only. Omitted: keep the current value, or true on create. */
+  allowReturnTraffic?: boolean;
+  sourceIps?: string[];
+  destinationIps?: string[];
+  protocol: PolicyProtocol;
+  destinationPorts?: Array<number | string>;
+  /** Omitted: keep the current value, or IPV4_AND_IPV6 on create. */
+  ipVersion?: PolicyIpVersion;
+  enabled: boolean;
+  loggingEnabled: boolean;
+  description?: string;
+}
+
+/** The planned change for one firewall policy. */
+export interface FirewallPolicyPlan {
+  name: string;
+  action: "create" | "update" | "unchanged";
+  policyId?: string;
+  /** Existing policy object (update/unchanged only). */
+  before?: Obj;
+  /** Full Create/Update Firewall Policy body. */
+  body: Obj;
+}
+
+/** Fields of a firewall policy that the create/update body does not accept. */
+const FIREWALL_POLICY_READ_ONLY_FIELDS = ["id", "metadata", "index"];
+
+/** Top-level fields setPolicy owns; it keeps every other field as it is. */
+export const FIREWALL_POLICY_MANAGED_FIELDS = new Set([
+  "name",
+  "enabled",
+  "action",
+  "source",
+  "destination",
+  "ipProtocolScope",
+  "loggingEnabled",
+  "description",
+]);
+
+/** Readable policy fields that must match after a write. */
+export const FIREWALL_POLICY_COMPARED_FIELDS = [
+  "name",
+  "enabled",
+  "action",
+  "sourceZoneId",
+  "destinationZoneId",
+  "ipVersion",
+  "protocol",
+  "sourceMatch",
+  "destinationMatch",
+  "destinationPorts",
+  "loggingEnabled",
+] as const;
+
+/** An IPv4 address or IPv4 CIDR subnet as an IP matching item, or null. */
+export function ipMatchItem(value: string): Obj | null {
+  const v = value.trim();
+  const [ip, prefix, extra] = v.split("/");
+  if (extra !== undefined || ipv4ToInt(ip) === null) return null;
+  if (prefix === undefined) return { type: "IP_ADDRESS", value: ip };
+  if (!/^\d{1,2}$/.test(prefix) || Number(prefix) > 32) return null;
+  return { type: "SUBNET", value: `${ip}/${Number(prefix)}` };
+}
+
+/** A port (8883) or port range ("990-991") as a port matching item, or null. */
+export function portMatchItem(value: number | string): Obj | null {
+  const s = String(value).trim();
+  const inRange = (n: number) => Number.isInteger(n) && n >= 1 && n <= 65535;
+  const range = s.match(/^(\d+)-(\d+)$/);
+  if (range) {
+    const [start, stop] = [Number(range[1]), Number(range[2])];
+    if (!inRange(start) || !inRange(stop) || start >= stop) return null;
+    return { type: "PORT_NUMBER_RANGE", start, stop };
+  }
+  if (!/^\d+$/.test(s) || !inRange(Number(s))) return null;
+  return { type: "PORT_NUMBER", value: Number(s) };
+}
+
+/** The readable fields that decide whether two policies match. */
+export function comparablePolicy(
+  p: Obj,
+  zoneNames: Record<string, string>,
+): Obj {
+  const mapped = mapPolicy(p, zoneNames) as Obj;
+  const out: Obj = {};
+  for (const f of FIREWALL_POLICY_COMPARED_FIELDS) out[f] = mapped[f];
+  out.allowReturnTraffic = (p.action as Obj | undefined)?.allowReturnTraffic;
+  out.description = p.description ?? "";
+  return out;
+}
+
+/**
+ * Plan one firewall policy against the site's policies and zones. Fails
+ * closed, listing every problem at once before any change: an empty name, an
+ * unknown zone, a bad IP, subnet or port, ports without a TCP or UDP
+ * protocol, allowReturnTraffic on a non-ALLOW action, a name that a
+ * system-defined policy has, or a name that more than one policy has. No
+ * policy with the name is created. One user-defined policy is updated in
+ * place: setPolicy replaces the managed fields (name, enabled, action,
+ * source, destination, ipProtocolScope, loggingEnabled, description) and
+ * keeps the rest (schedule, connection states, IPsec), unless it already
+ * matches.
+ */
+export function planFirewallPolicy(
+  existing: Obj[],
+  zones: Array<{ id: string; name: string }>,
+  req: FirewallPolicyRequest,
+): FirewallPolicyPlan {
+  const errors: string[] = [];
+  const name = req.name.trim();
+  if (!name) errors.push("name must not be empty");
+
+  const zoneId = (label: string, zoneName: string) => {
+    const found = zones.filter((z_) =>
+      z_.name.toLowerCase() === zoneName.trim().toLowerCase()
+    );
+    if (found.length !== 1) {
+      errors.push(
+        `${label} zone "${zoneName}" ${
+          found.length ? "is ambiguous" : "not found"
+        } (zones: ${zones.map((z_) => z_.name).join(", ")})`,
+      );
+      return "";
+    }
+    return found[0].id;
+  };
+  const srcZoneId = zoneId("source", req.sourceZone);
+  const dstZoneId = zoneId("destination", req.destinationZone);
+
+  const ipItems = (label: string, ips: string[] | undefined) => {
+    if (ips === undefined) return undefined;
+    if (ips.length === 0) {
+      errors.push(`${label} must list at least one address when given`);
+      return undefined;
+    }
+    const items: Obj[] = [];
+    for (const ip of ips) {
+      const item = ipMatchItem(ip);
+      if (!item) {
+        errors.push(`${label}: "${ip}" is not an IPv4 address or subnet`);
+      } else if (items.some((i) => i.value === item.value)) {
+        errors.push(`${label}: ${item.value} is listed more than once`);
+      } else items.push(item);
+    }
+    return items;
+  };
+  const srcIps = ipItems("sourceIps", req.sourceIps);
+  const dstIps = ipItems("destinationIps", req.destinationIps);
+
+  let portItems: Obj[] | undefined;
+  if (req.destinationPorts !== undefined) {
+    if (req.destinationPorts.length === 0) {
+      errors.push("destinationPorts must list at least one port when given");
+    } else if (req.protocol === "all") {
+      errors.push("destinationPorts needs protocol tcp, udp or tcp_udp");
+    } else {
+      portItems = [];
+      for (const p of req.destinationPorts) {
+        const item = portMatchItem(p);
+        if (!item) {
+          errors.push(`destinationPorts: "${p}" is not a port or range`);
+        } else portItems.push(item);
+      }
+    }
+  }
+  if (req.action !== "ALLOW" && req.allowReturnTraffic !== undefined) {
+    errors.push("allowReturnTraffic applies only to action ALLOW");
+  }
+
+  const same = existing.filter((p) =>
+    String(p.name ?? "").trim().toLowerCase() === name.toLowerCase()
+  );
+  const notUser = same.filter((p) =>
+    (p.metadata as Obj | undefined)?.origin !== "USER_DEFINED"
+  );
+  if (notUser.length > 0) {
+    errors.push(
+      `"${name}" is the name of a ${
+        notUser.map((p) => `${(p.metadata as Obj)?.origin} policy ${p.id}`)
+          .join(", ")
+      }; setPolicy changes only user-defined policies`,
+    );
+  } else if (same.length > 1) {
+    errors.push(
+      `${same.length} policies are named "${name}" ` +
+        `(${same.map((p) => p.id).join(", ")})`,
+    );
+  }
+  if (errors.length > 0) {
+    throw new Error(`Firewall policy plan failed: ${errors.join("; ")}`);
+  }
+
+  const before = same[0];
+  const beforeAction = before?.action as Obj | undefined;
+  const beforeScope = before?.ipProtocolScope as Obj | undefined;
+
+  const action: Obj = { type: req.action };
+  if (req.action === "ALLOW") {
+    action.allowReturnTraffic = req.allowReturnTraffic ??
+      (beforeAction?.type === "ALLOW"
+        ? beforeAction.allowReturnTraffic ?? true
+        : true);
+  }
+
+  const ipFilter = (items: Obj[]) => ({
+    type: "IP_ADDRESSES",
+    matchOpposite: false,
+    items,
+  });
+  const portFilter = portItems
+    ? { type: "PORTS", matchOpposite: false, items: portItems }
+    : undefined;
+
+  const source: Obj = { zoneId: srcZoneId };
+  if (srcIps) {
+    source.trafficFilter = {
+      type: "IP_ADDRESS",
+      ipAddressFilter: ipFilter(srcIps),
+    };
+  }
+  const destination: Obj = { zoneId: dstZoneId };
+  if (dstIps) {
+    destination.trafficFilter = {
+      type: "IP_ADDRESS",
+      ipAddressFilter: ipFilter(dstIps),
+      ...(portFilter ? { portFilter } : {}),
+    };
+  } else if (portFilter) {
+    destination.trafficFilter = { type: "PORT", portFilter };
+  }
+
+  const ipProtocolScope: Obj = {
+    ipVersion: req.ipVersion ?? beforeScope?.ipVersion ?? "IPV4_AND_IPV6",
+  };
+  if (req.protocol === "tcp" || req.protocol === "udp") {
+    ipProtocolScope.protocolFilter = {
+      type: "NAMED_PROTOCOL",
+      protocol: { name: req.protocol.toUpperCase() },
+      matchOpposite: false,
+    };
+  } else if (req.protocol === "tcp_udp") {
+    ipProtocolScope.protocolFilter = {
+      type: "PRESET",
+      preset: { name: "TCP_UDP" },
+    };
+  }
+
+  const managed: Obj = {
+    name,
+    enabled: req.enabled,
+    action,
+    source,
+    destination,
+    ipProtocolScope,
+    loggingEnabled: req.loggingEnabled,
+  };
+  if (req.description !== undefined) managed.description = req.description;
+
+  if (!before) {
+    return { name, action: "create", body: managed };
+  }
+
+  const body = structuredClone(before);
+  for (const field of FIREWALL_POLICY_READ_ONLY_FIELDS) delete body[field];
+  for (const field of ["source", "destination", "ipProtocolScope", "action"]) {
+    delete body[field];
+  }
+  Object.assign(body, managed);
+
+  const zoneNames = Object.fromEntries(zones.map((z_) => [z_.id, z_.name]));
+  const diff = diffPaths(
+    comparablePolicy(before, zoneNames),
+    comparablePolicy(body, zoneNames),
+  );
+  return {
+    name,
+    action: diff.length === 0 ? "unchanged" : "update",
+    policyId: before.id as string,
+    before,
+    body,
+  };
+}
+
 /** A network's IPv4 subnet plus the identity we map clients onto. */
 interface Subnet {
   networkId: string;
@@ -1651,7 +1974,7 @@ interface Ctx {
 
 export const model = {
   type: "@dmc/unifi-networks",
-  version: "2026.11.22.1",
+  version: "2026.12.04.1",
   globalArguments: GlobalArgsSchema,
   upgrades: [
     {
@@ -1676,6 +1999,13 @@ export const model = {
       description:
         "Adds scanDevices: device state, firmware, last seen, uplink and " +
         "per-port STP state, and scanDns: local DNS records.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.04.1",
+      description:
+        "Adds setPolicy: create or update one user-defined firewall " +
+        "policy by name.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
@@ -1749,6 +2079,14 @@ export const model = {
         "Plan or result of a setDnsRecords run: per record, the current and " +
         "new address and TTL and whether it was applied and verified",
       schema: DnsRecordChangeSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    firewallPolicyChange: {
+      description:
+        "Plan or result of a setPolicy run: the policy before and as set, " +
+        "and whether it was applied and verified",
+      schema: FirewallPolicyChangeSchema,
       lifetime: "infinite",
       garbageCollection: 10,
     },
@@ -2785,6 +3123,237 @@ export const model = {
         return { dataHandles: [handle] };
       },
     },
+
+    setPolicy: {
+      description:
+        "Create or update one user-defined firewall policy, found by name, " +
+        "on one site: zones by name, action, optional source and " +
+        "destination IPv4 addresses or subnets, protocol and destination " +
+        "ports. Fails closed: an unknown zone, a bad address or port, ports " +
+        "without tcp/udp, or a name held by a system-defined policy or by " +
+        "more than one policy stops the run before any change. dryRun " +
+        "defaults to true and only records the current and desired policy. " +
+        "A live run creates the policy, or updates it in place (full body; " +
+        "only the managed fields change, schedule and connection states are " +
+        "kept), then re-reads the site's policies and fails unless exactly " +
+        "one has the name and it matches.",
+      arguments: z.object({
+        name: z.string().min(1).describe(
+          "Policy name; the key that finds the policy to update",
+        ),
+        sourceZone: z.string().describe("Source zone name, e.g. Servers"),
+        destinationZone: z.string().describe(
+          "Destination zone name, e.g. Internal",
+        ),
+        action: z.enum(["ALLOW", "BLOCK", "REJECT"]).default("ALLOW"),
+        allowReturnTraffic: z.boolean().optional().describe(
+          "ALLOW only. Omitted: keep the current value, or true on create",
+        ),
+        sourceIps: z.array(z.string()).optional().describe(
+          "Source IPv4 addresses or subnets; omitted matches the whole zone",
+        ),
+        destinationIps: z.array(z.string()).optional().describe(
+          "Destination IPv4 addresses or subnets; omitted matches the " +
+            "whole zone",
+        ),
+        protocol: z.enum(["all", "tcp", "udp", "tcp_udp"]).default("all"),
+        destinationPorts: z.array(z.union([z.number().int(), z.string()]))
+          .optional().describe(
+            'Destination ports or ranges, e.g. [8883, "990-991"]; needs ' +
+              "protocol tcp, udp or tcp_udp",
+          ),
+        ipVersion: z.enum(["IPV4", "IPV6", "IPV4_AND_IPV6"]).optional()
+          .describe(
+            "Omitted: keep the current value, or IPV4_AND_IPV6 on create",
+          ),
+        enabled: z.boolean().default(true),
+        loggingEnabled: z.boolean().default(false),
+        description: z.string().optional().describe(
+          "Omitted: keep the current description",
+        ),
+        dryRun: z.boolean().default(true).describe(
+          "true (default): change nothing, record the plan. false: apply it.",
+        ),
+        siteId: z.string().optional().describe(
+          "Site to change; required when the console has more than one site",
+        ),
+        consoleId: z.string().optional().describe(
+          "Console to target when the key sees more than one",
+        ),
+      }),
+      execute: async (
+        args: Partial<FirewallPolicyRequest> & {
+          name: string;
+          sourceZone: string;
+          destinationZone: string;
+          dryRun?: boolean;
+          siteId?: string;
+          consoleId?: string;
+        },
+        context: Ctx,
+      ) => {
+        const g = context.globalArgs;
+        // Anything but an explicit false is a dry run.
+        const dryRun = args.dryRun !== false;
+
+        const t = await resolveSingleTarget(g, "setPolicy", args.consoleId);
+        const { siteId, siteName } = await resolveSingleSite(
+          t,
+          g.apiKey,
+          args.siteId,
+        );
+        const polPath = `/v1/sites/${siteId}/firewall/policies`;
+
+        // Plan before any write.
+        const zones = (await fetchAllPages(
+          t.base,
+          `/v1/sites/${siteId}/firewall/zones`,
+          g.apiKey,
+          t.caCert,
+        )).map(mapZone);
+        const zoneNames = Object.fromEntries(
+          zones.map((z_) => [z_.id, z_.name]),
+        );
+        const existing = await fetchAllPages(
+          t.base,
+          polPath,
+          g.apiKey,
+          t.caCert,
+        );
+        const plan = planFirewallPolicy(existing, zones, {
+          name: args.name,
+          sourceZone: args.sourceZone,
+          destinationZone: args.destinationZone,
+          action: args.action ?? "ALLOW",
+          allowReturnTraffic: args.allowReturnTraffic,
+          sourceIps: args.sourceIps,
+          destinationIps: args.destinationIps,
+          protocol: args.protocol ?? "all",
+          destinationPorts: args.destinationPorts,
+          ipVersion: args.ipVersion,
+          enabled: args.enabled ?? true,
+          loggingEnabled: args.loggingEnabled ?? false,
+          description: args.description,
+        });
+
+        const result = {
+          policyId: plan.policyId,
+          applied: false,
+          verified: undefined as boolean | undefined,
+        };
+        const record = () =>
+          context.writeResource(
+            "firewallPolicyChange",
+            instanceName(t, siteName, false),
+            {
+              ranAt: new Date().toISOString(),
+              mode: g.mode,
+              target: t.target,
+              consoleId: t.consoleId,
+              consoleShortname: t.consoleShortname,
+              siteId,
+              siteName,
+              dryRun,
+              name: plan.name,
+              action: plan.action,
+              policyId: result.policyId,
+              current: plan.before
+                ? mapPolicy(plan.before, zoneNames)
+                : undefined,
+              desired: mapPolicy(
+                {
+                  ...plan.body,
+                  id: result.policyId,
+                  index: plan.before?.index,
+                },
+                zoneNames,
+              ),
+              applied: result.applied,
+              verified: result.verified,
+            },
+          );
+
+        context.logger.info(
+          "setPolicy: {action} policy {name} on site {siteName} (dryRun {dryRun})",
+          { action: plan.action, name: plan.name, siteName, dryRun },
+        );
+
+        if (!dryRun && plan.action !== "unchanged") {
+          let after: Obj[];
+          try {
+            if (plan.action === "create") {
+              const created = await apiPost(
+                `${t.base}${polPath}`,
+                g.apiKey,
+                plan.body,
+                t.caCert,
+              );
+              result.policyId = created.id as string | undefined;
+            } else {
+              await apiPut(
+                `${t.base}${polPath}/${plan.policyId}`,
+                g.apiKey,
+                plan.body,
+                t.caCert,
+              );
+            }
+            result.applied = true;
+            after = await fetchAllPages(t.base, polPath, g.apiKey, t.caCert);
+          } catch (e) {
+            // Record whether the write was sent before failing.
+            await record();
+            throw e;
+          }
+
+          const found = after.filter((p) =>
+            String(p.name ?? "").trim().toLowerCase() ===
+              plan.name.toLowerCase()
+          );
+          const one = found.length === 1 ? found[0] : undefined;
+          if (one) result.policyId = one.id as string;
+          const mismatch = one
+            ? diffPaths(
+              comparablePolicy(plan.body, zoneNames),
+              comparablePolicy(one, zoneNames),
+            )
+            : [];
+          const stray = one && plan.before
+            ? diffPaths(
+              plan.before,
+              one,
+              new Set([...FIREWALL_POLICY_MANAGED_FIELDS, "index"]),
+            )
+            : [];
+          result.verified = one !== undefined && mismatch.length === 0 &&
+            stray.length === 0;
+          if (!result.verified) {
+            await record();
+            throw new Error(
+              `Policy "${plan.name}" written but verification failed: ` +
+                (one
+                  ? `differs in ${
+                    mismatch.join(", ") || "nothing"
+                  }; other changed fields: ${stray.join(", ") || "none"}`
+                  : `found ${found.length} policies with this name`),
+            );
+          }
+        }
+
+        const handle = await record();
+        context.logger.info(
+          "setPolicy: done, policy {name} {state}",
+          {
+            name: plan.name,
+            state: result.applied
+              ? "written and verified"
+              : dryRun
+              ? "planned"
+              : "already matches",
+          },
+        );
+        return { dataHandles: [handle] };
+      },
+    },
   },
   checks: {
     "console-reachable": {
@@ -2793,7 +3362,12 @@ export const model = {
         "before a destructive change. Labelled 'live' (makes an API call) so it " +
         "can be skipped with --skip-check-label live.",
       labels: ["live"],
-      appliesTo: ["deletePolicy", "setNetworkDomain", "setDnsRecords"],
+      appliesTo: [
+        "deletePolicy",
+        "setNetworkDomain",
+        "setDnsRecords",
+        "setPolicy",
+      ],
       // Checks receive globalArgs but not the per-call method arguments, so this
       // verifies connectivity/auth to the resolved target(s); the policy-specific
       // USER_DEFINED guard stays inline in deletePolicy where policyId is known.

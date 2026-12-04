@@ -76,6 +76,7 @@ set `caCert`.
 | `deletePolicy`     | Delete one user-defined firewall policy (verifies it is user-defined)      |
 | `setNetworkDomain` | Set the DHCP domain name on named networks (dry run by default)            |
 | `setDnsRecords`    | Create or update local DNS A records (dry run by default)                  |
+| `setPolicy`        | Create or update one user-defined firewall policy by name (dry run)        |
 
 ### Switch port VLANs
 
@@ -211,6 +212,55 @@ swamp model method run my-unifi setDnsRecords --input '{
     {"name": "host1.lan.example", "ipv4Address": "192.0.2.50"},
     {"name": "host2.lan.example", "ipv4Address": "192.0.2.51"}
   ]}'
+# add "dryRun": false to apply
+```
+
+### Firewall policies
+
+`setPolicy` creates or updates one **user-defined zone firewall policy** on one
+site. The policy's name is the key: no policy with the name is created, one
+user-defined policy with the name is updated in place.
+
+| Argument             | Required | Description                                                        |
+| -------------------- | -------- | ------------------------------------------------------------------ |
+| `name`               | yes      | Policy name; finds the policy to update                            |
+| `sourceZone`         | yes      | Source zone name, e.g. `Servers` (case-insensitive)                |
+| `destinationZone`    | yes      | Destination zone name, e.g. `Internal`                             |
+| `action`             | no       | `ALLOW` (default), `BLOCK` or `REJECT`                             |
+| `allowReturnTraffic` | no       | `ALLOW` only. Omitted: keep the current value, or `true` on create |
+| `sourceIps`          | no       | IPv4 addresses or subnets; omitted matches the whole zone          |
+| `destinationIps`     | no       | IPv4 addresses or subnets; omitted matches the whole zone          |
+| `protocol`           | no       | `all` (default), `tcp`, `udp` or `tcp_udp`                         |
+| `destinationPorts`   | no       | Ports or ranges, e.g. `[8883, "990-991"]`; needs a TCP/UDP match   |
+| `ipVersion`          | no       | Omitted: keep the current value, or `IPV4_AND_IPV6` on create      |
+| `enabled`            | no       | Default `true`                                                     |
+| `loggingEnabled`     | no       | Default `false`                                                    |
+| `description`        | no       | Omitted: keep the current description                              |
+| `dryRun`             | no       | Default `true`: record the plan only. `false` applies it           |
+| `siteId`             | no       | Needed only when the console has more than one site                |
+| `consoleId`          | no       | Needed only when a cloud key sees more than one console            |
+
+The arguments state the whole match. An argument you leave out removes that
+filter, so give every address the policy must keep: to add a printer, list the
+old address and the new one.
+
+It fails closed. Before any change it rejects an unknown zone, a bad address,
+subnet or port, ports without a TCP or UDP protocol, `allowReturnTraffic` on a
+non-`ALLOW` action, a name that a system-defined policy has, and a name that
+more than one policy has. An update sends the full existing policy with only the
+managed fields replaced (name, enabled, action, source, destination, protocol
+scope, logging, description), so a schedule or connection-state match set in the
+UI stays. After the write the method reads the site's policies again and fails
+unless exactly one has the name, it matches, and no other field changed. Each
+run writes a `firewallPolicyChange` resource with the policy before and as set,
+and whether it was applied and verified.
+
+```bash
+swamp model method run my-unifi setPolicy --input '{
+  "name": "Allow app to printers",
+  "sourceZone": "Servers",
+  "destinationZone": "Internal",
+  "destinationIps": ["192.0.2.176", "192.0.2.162"]}'
 # add "dryRun": false to apply
 ```
 

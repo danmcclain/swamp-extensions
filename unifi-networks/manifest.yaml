@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@dmc/unifi-networks"
-version: "2026.11.22.1"
+version: "2026.12.04.1"
 description: >-
   Query UniFi Network sites via the official integration API — VLANs, firewall
   zones/policies, connected clients, and WiFi SSIDs, all mapped together — with
@@ -8,8 +8,8 @@ description: >-
   (native, tagged, excluded) with wired clients and LLDP neighbours, and device
   state, firmware, last seen, uplink and per-port STP state with a device-status
   report, and every local DNS record with a DNS-records report. Also sets
-  network DHCP domain names and local DNS A records, with dry runs and
-  verification. Supports local (per-console key) and cloud (unifi.ui.com key,
+  network DHCP domain names, local DNS A records and user-defined firewall
+  policies, with dry runs and verification. Supports local (per-console key) and cloud (unifi.ui.com key,
   multi-console fan-out) modes.
 repository: "https://github.com/danmcclain/swamp-extensions"
 license: MIT

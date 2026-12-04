@@ -12,11 +12,14 @@ import {
   diffPaths,
   DOMAIN_NAME_PATH,
   finalizeResponse,
+  ipMatchItem,
   ipv4InSubnet,
   ipv4ToInt,
   isValidDomainName,
   planDnsARecords,
+  planFirewallPolicy,
   planNetworkDomain,
+  portMatchItem,
   resolveCaCert,
   selectNetworksByName,
 } from "./unifi_networks.ts";
@@ -561,4 +564,143 @@ Deno.test("planDnsARecords: empty list or bad TTL throws", () => {
   assertThrows(() => planDnsARecords([], one, -1), Error, "ttlSeconds -1");
   assertThrows(() => planDnsARecords([], one, 86401), Error, "ttlSeconds");
   assertThrows(() => planDnsARecords([], one, 1.5), Error, "ttlSeconds");
+});
+
+// ── firewall policies ─────────────────────────────────────────────────────────
+
+Deno.test("ipMatchItem: addresses and subnets, rejects the rest", () => {
+  assertEquals(ipMatchItem("192.0.2.162"), {
+    type: "IP_ADDRESS",
+    value: "192.0.2.162",
+  });
+  assertEquals(ipMatchItem(" 192.0.2.0/24 "), {
+    type: "SUBNET",
+    value: "192.0.2.0/24",
+  });
+  for (
+    const bad of ["192.0.2.256", "192.0.2.0/33", "192.0.2.0/", "x", "1/2/3"]
+  ) {
+    assertEquals(ipMatchItem(bad), null, bad);
+  }
+});
+
+Deno.test("portMatchItem: ports and ranges, rejects the rest", () => {
+  assertEquals(portMatchItem(8883), { type: "PORT_NUMBER", value: 8883 });
+  assertEquals(portMatchItem("990-991"), {
+    type: "PORT_NUMBER_RANGE",
+    start: 990,
+    stop: 991,
+  });
+  for (const bad of [0, 65536, "991-990", "80-80", "http", 1.5]) {
+    assertEquals(portMatchItem(bad), null, String(bad));
+  }
+});
+
+const ZONES = [
+  { id: "z-srv", name: "Servers" },
+  { id: "z-int", name: "Internal" },
+];
+const REQ = {
+  name: "Allow app to printer",
+  sourceZone: "Servers",
+  destinationZone: "Internal",
+  action: "ALLOW" as const,
+  destinationIps: ["192.0.2.176"],
+  protocol: "all" as const,
+  enabled: true,
+  loggingEnabled: false,
+};
+
+Deno.test("planFirewallPolicy: no policy with the name is a create", () => {
+  const plan = planFirewallPolicy([], ZONES, REQ);
+  assertEquals(plan.action, "create");
+  assertEquals(plan.body, {
+    name: "Allow app to printer",
+    enabled: true,
+    action: { type: "ALLOW", allowReturnTraffic: true },
+    source: { zoneId: "z-srv" },
+    destination: {
+      zoneId: "z-int",
+      trafficFilter: {
+        type: "IP_ADDRESS",
+        ipAddressFilter: {
+          type: "IP_ADDRESSES",
+          matchOpposite: false,
+          items: [{ type: "IP_ADDRESS", value: "192.0.2.176" }],
+        },
+      },
+    },
+    ipProtocolScope: { ipVersion: "IPV4_AND_IPV6" },
+    loggingEnabled: false,
+  });
+});
+
+Deno.test("planFirewallPolicy: ports only is a PORT filter; tcp_udp is a preset", () => {
+  const plan = planFirewallPolicy([], ZONES, {
+    ...REQ,
+    destinationIps: undefined,
+    protocol: "tcp_udp",
+    destinationPorts: [53],
+  });
+  assertEquals(
+    (plan.body.destination as Record<string, unknown>).trafficFilter,
+    {
+      type: "PORT",
+      portFilter: {
+        type: "PORTS",
+        matchOpposite: false,
+        items: [{ type: "PORT_NUMBER", value: 53 }],
+      },
+    },
+  );
+  assertEquals(plan.body.ipProtocolScope, {
+    ipVersion: "IPV4_AND_IPV6",
+    protocolFilter: { type: "PRESET", preset: { name: "TCP_UDP" } },
+  });
+});
+
+Deno.test("planFirewallPolicy: the same policy is unchanged", () => {
+  const created = planFirewallPolicy([], ZONES, REQ).body;
+  const existing = {
+    ...created,
+    id: "p1",
+    index: 10002,
+    metadata: { origin: "USER_DEFINED" },
+  };
+  const plan = planFirewallPolicy([existing], ZONES, REQ);
+  assertEquals(plan.action, "unchanged");
+  assertEquals(plan.policyId, "p1");
+});
+
+Deno.test("planFirewallPolicy: fails closed and lists every problem", () => {
+  const twice = [
+    { id: "a", name: "dup", metadata: { origin: "USER_DEFINED" } },
+    { id: "b", name: "DUP", metadata: { origin: "USER_DEFINED" } },
+  ];
+  const err = assertThrows(
+    () =>
+      planFirewallPolicy(twice, ZONES, {
+        ...REQ,
+        name: "dup",
+        destinationZone: "Nowhere",
+        sourceIps: [],
+        destinationIps: ["192.0.2.1", "192.0.2.1"],
+        destinationPorts: [80],
+        action: "BLOCK",
+        allowReturnTraffic: true,
+      }),
+    Error,
+  );
+  for (
+    const part of [
+      'destination zone "Nowhere" not found',
+      "sourceIps must list at least one address",
+      "192.0.2.1 is listed more than once",
+      "destinationPorts needs protocol tcp, udp or tcp_udp",
+      "allowReturnTraffic applies only to action ALLOW",
+      '2 policies are named "dup"',
+    ]
+  ) {
+    assertEquals(err.message.includes(part), true, part);
+  }
 });

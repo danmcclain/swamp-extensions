@@ -58,6 +58,39 @@ function network(
   };
 }
 
+const ZONES: Obj[] = [
+  { id: "zone-srv", name: "Servers", networkIds: ["net-a"] },
+  { id: "zone-int", name: "Internal", networkIds: ["net-b"] },
+  { id: "zone-ext", name: "External", networkIds: [] },
+];
+
+/** A user-defined policy as Get Firewall Policy returns it. */
+function printerPolicy(): Obj {
+  return {
+    id: "pol-printer",
+    name: "Allow app to printer",
+    enabled: true,
+    index: 10002,
+    action: { type: "ALLOW", allowReturnTraffic: false },
+    source: { zoneId: "zone-srv" },
+    destination: {
+      zoneId: "zone-int",
+      trafficFilter: {
+        type: "IP_ADDRESS",
+        ipAddressFilter: {
+          type: "IP_ADDRESSES",
+          matchOpposite: false,
+          items: [{ type: "IP_ADDRESS", value: "192.0.2.176" }],
+        },
+      },
+    },
+    ipProtocolScope: { ipVersion: "IPV4_AND_IPV6" },
+    connectionStateFilter: ["NEW"],
+    loggingEnabled: false,
+    metadata: { origin: "USER_DEFINED" },
+  };
+}
+
 interface FakeConsole {
   networks: Map<string, Obj>;
   dns: Map<string, Obj>;
@@ -67,6 +100,8 @@ interface FakeConsole {
   onNetworkPut?: (stored: Obj) => void;
   /** Called on a DNS POST/PUT; may alter what the console stores. */
   onDnsWrite?: (stored: Obj) => void;
+  /** Called on a firewall policy POST/PUT; may alter what is stored. */
+  onPolicyWrite?: (stored: Obj) => void;
   /** Classic API lists by path under /proxy/network/api/s/default. */
   classic?: Record<string, Obj[]>;
   /** Integration API adopted devices. */
@@ -154,6 +189,24 @@ function handler(c: FakeConsole) {
     if (m === "GET" && path === `/v1/sites/${SITE}/devices`) {
       return page(c.devices ?? []);
     }
+    if (m === "GET" && path === `/v1/sites/${SITE}/firewall/zones`) {
+      return page(ZONES);
+    }
+    if (path === `/v1/sites/${SITE}/firewall/policies`) {
+      if (m === "GET") return page([...c.policies.values()]);
+      if (m === "POST") {
+        const body = await req.json() as Obj;
+        const stored = {
+          ...body,
+          id: `pol-new-${nextId++}`,
+          index: 10010,
+          metadata: { origin: "USER_DEFINED" },
+        };
+        c.onPolicyWrite?.(stored);
+        c.policies.set(stored.id as string, stored);
+        return Response.json(stored, { status: 201 });
+      }
+    }
     const polMatch = path.match(
       `^/v1/sites/${SITE}/firewall/policies/([^/]+)$`,
     );
@@ -164,6 +217,18 @@ function handler(c: FakeConsole) {
       if (m === "DELETE") {
         c.policies.delete(polMatch[1]);
         return new Response(null, { status: 204 });
+      }
+      if (m === "PUT") {
+        const body = await req.json() as Obj;
+        const stored = {
+          ...body,
+          id: current.id,
+          index: current.index,
+          metadata: current.metadata,
+        };
+        c.onPolicyWrite?.(stored);
+        c.policies.set(current.id as string, stored);
+        return Response.json(stored);
       }
     }
     if (path === `/v1/sites/${SITE}/dns/policies`) {
@@ -610,6 +675,215 @@ Deno.test("deletePolicy: refuses a system-defined policy", async () => {
   );
   assertEquals(writes(calls), []);
   assertEquals(c.policies.has("pol-2"), true);
+});
+
+// ── setPolicy ─────────────────────────────────────────────────────────────────
+
+const PRINTERS = {
+  name: "Allow app to printer",
+  sourceZone: "servers",
+  destinationZone: "Internal",
+  destinationIps: ["192.0.2.176", "192.0.2.162"],
+};
+
+Deno.test("setPolicy: dry run plans the update and writes nothing", async () => {
+  const c = fakeConsole();
+  c.policies.set("pol-printer", printerPolicy());
+  const { context, getWrittenResources } = ctx("setPolicy");
+  const { calls } = await withMockedFetch(
+    handler(c),
+    () => model.methods.setPolicy.execute(PRINTERS, context as never),
+  );
+  assertEquals(writes(calls), []);
+  const [res] = getWrittenResources();
+  assertEquals(res.specName, "firewallPolicyChange");
+  assertEquals(res.data.dryRun, true);
+  assertEquals(res.data.action, "update");
+  assertEquals(res.data.policyId, "pol-printer");
+  assertEquals((res.data.current as Obj).destinationMatch, "ip 192.0.2.176");
+  assertEquals(
+    (res.data.desired as Obj).destinationMatch,
+    "ip 192.0.2.176, 192.0.2.162",
+  );
+  assertEquals(res.data.applied, false);
+});
+
+Deno.test("setPolicy: live update keeps unmanaged fields and verifies", async () => {
+  const c = fakeConsole();
+  c.policies.set("pol-printer", printerPolicy());
+  const { context, getWrittenResources } = ctx("setPolicy");
+  const { calls } = await withMockedFetch(
+    handler(c),
+    () =>
+      model.methods.setPolicy.execute(
+        { ...PRINTERS, dryRun: false },
+        context as never,
+      ),
+  );
+  const sent = writes(calls);
+  assertEquals(sent.map((x) => [x.method, x.url]), [
+    ["PUT", `${BASE}/v1/sites/${SITE}/firewall/policies/pol-printer`],
+  ]);
+  const body = JSON.parse(sent[0].body!) as Obj;
+  // Read-only fields are stripped; connection states and the existing
+  // allowReturnTraffic are kept.
+  assertEquals("id" in body || "index" in body || "metadata" in body, false);
+  assertEquals(body.connectionStateFilter, ["NEW"]);
+  assertEquals(body.action, { type: "ALLOW", allowReturnTraffic: false });
+  assertEquals(
+    ((body.destination as Obj).trafficFilter as Obj).ipAddressFilter,
+    {
+      type: "IP_ADDRESSES",
+      matchOpposite: false,
+      items: [
+        { type: "IP_ADDRESS", value: "192.0.2.176" },
+        { type: "IP_ADDRESS", value: "192.0.2.162" },
+      ],
+    },
+  );
+  const [res] = getWrittenResources();
+  assertEquals([res.data.applied, res.data.verified], [true, true]);
+});
+
+Deno.test("setPolicy: a matching policy is not written", async () => {
+  const c = fakeConsole();
+  c.policies.set("pol-printer", printerPolicy());
+  const { context, getWrittenResources } = ctx("setPolicy");
+  const { calls } = await withMockedFetch(
+    handler(c),
+    () =>
+      model.methods.setPolicy.execute(
+        { ...PRINTERS, destinationIps: ["192.0.2.176"], dryRun: false },
+        context as never,
+      ),
+  );
+  assertEquals(writes(calls), []);
+  assertEquals(getWrittenResources()[0].data.action, "unchanged");
+});
+
+Deno.test("setPolicy: live create with tcp ports", async () => {
+  const c = fakeConsole();
+  const { context, getWrittenResources } = ctx("setPolicy");
+  const { calls } = await withMockedFetch(
+    handler(c),
+    () =>
+      model.methods.setPolicy.execute(
+        {
+          name: "Printer MQTT",
+          sourceZone: "Servers",
+          destinationZone: "Internal",
+          sourceIps: ["198.51.100.135"],
+          destinationIps: ["192.0.2.0/24"],
+          protocol: "tcp",
+          destinationPorts: [8883, "990-991"],
+          dryRun: false,
+        },
+        context as never,
+      ),
+  );
+  const sent = writes(calls);
+  assertEquals(sent.map((x) => x.method), ["POST"]);
+  const body = JSON.parse(sent[0].body!) as Obj;
+  assertEquals(body.action, { type: "ALLOW", allowReturnTraffic: true });
+  assertEquals(body.ipProtocolScope, {
+    ipVersion: "IPV4_AND_IPV6",
+    protocolFilter: {
+      type: "NAMED_PROTOCOL",
+      protocol: { name: "TCP" },
+      matchOpposite: false,
+    },
+  });
+  assertEquals(
+    ((body.destination as Obj).trafficFilter as Obj).portFilter,
+    {
+      type: "PORTS",
+      matchOpposite: false,
+      items: [
+        { type: "PORT_NUMBER", value: 8883 },
+        { type: "PORT_NUMBER_RANGE", start: 990, stop: 991 },
+      ],
+    },
+  );
+  const [res] = getWrittenResources();
+  assertEquals(res.data.action, "create");
+  assertEquals(res.data.policyId, "pol-new-1");
+  assertEquals([res.data.applied, res.data.verified], [true, true]);
+  assertEquals((res.data.desired as Obj).destinationPorts, "8883, 990-991");
+});
+
+Deno.test("setPolicy: bad input fails before any write, listing every problem", async () => {
+  const c = fakeConsole();
+  const { context } = ctx("setPolicy");
+  const { calls } = await withMockedFetch(
+    handler(c),
+    () =>
+      assertRejects(
+        () =>
+          model.methods.setPolicy.execute(
+            {
+              name: "x",
+              sourceZone: "Nope",
+              destinationZone: "Internal",
+              destinationIps: ["192.0.2.300"],
+              destinationPorts: [80],
+              dryRun: false,
+            },
+            context as never,
+          ),
+        Error,
+        'source zone "Nope" not found',
+      ),
+  );
+  assertEquals(writes(calls), []);
+});
+
+Deno.test("setPolicy: refuses a name held by a system-defined policy", async () => {
+  const c = fakeConsole();
+  c.policies.set("pol-sys", {
+    ...printerPolicy(),
+    id: "pol-sys",
+    name: "Allow Return Traffic",
+    metadata: { origin: "SYSTEM_DEFINED" },
+  });
+  const { context } = ctx("setPolicy");
+  const { calls } = await withMockedFetch(
+    handler(c),
+    () =>
+      assertRejects(
+        () =>
+          model.methods.setPolicy.execute(
+            { ...PRINTERS, name: "allow return traffic", dryRun: false },
+            context as never,
+          ),
+        Error,
+        "setPolicy changes only user-defined policies",
+      ),
+  );
+  assertEquals(writes(calls), []);
+});
+
+Deno.test("setPolicy: console storing something else fails verification", async () => {
+  const c = fakeConsole();
+  c.policies.set("pol-printer", printerPolicy());
+  c.onPolicyWrite = (stored) => {
+    stored.schedule = { mode: "EVERY_DAY" };
+  };
+  const { context, getWrittenResources } = ctx("setPolicy");
+  await withMockedFetch(
+    handler(c),
+    () =>
+      assertRejects(
+        () =>
+          model.methods.setPolicy.execute(
+            { ...PRINTERS, dryRun: false },
+            context as never,
+          ),
+        Error,
+        "other changed fields: schedule",
+      ),
+  );
+  const [res] = getWrittenResources();
+  assertEquals([res.data.applied, res.data.verified], [true, false]);
 });
 
 // ── upgrades ──────────────────────────────────────────────────────────────────
