@@ -16,6 +16,7 @@ import {
   dropRemovedAuthArgs,
   getVmIpWithRetry,
   nodePath,
+  POOL_NAME_RE,
   ProxmoxConnectionArgs,
   pveCall,
   resolveAuth,
@@ -92,9 +93,6 @@ const CreateArgs = z.object({
 /** A Proxmox VM name: a DNS name. */
 const VM_DNS_NAME_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$/;
 
-/** Pool name: no `/`, so no nested pools. */
-const POOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
-
 /** Proxmox storage id. */
 const STORAGE_ID_RE = /^[A-Za-z][A-Za-z0-9._-]{0,98}[A-Za-z0-9]$/;
 
@@ -156,7 +154,9 @@ const VmDataSchema = z.object({
   source: z.string().optional().describe(
     "The VM or template it was cloned from",
   ),
-  pool: z.string().optional().describe("The pool a clone was put in"),
+  pool: z.string().optional().describe(
+    "The pool the VM was put in (clone or createFromImage)",
+  ),
   linked: z.boolean().optional().describe("True for a linked clone"),
   durationMs: z.number().optional().describe(
     "How long the clone task took, from the request to the task end (1 s polls)",
@@ -285,7 +285,7 @@ function runTask(g: VmGlobalArgs, auth: PveAuth, upid: unknown) {
 /** Swamp model definition for `@dmc/proxmox/vm`. */
 export const model = {
   type: "@dmc/proxmox/vm",
-  version: "2026.11.14.2",
+  version: "2026.12.05.1",
   globalArguments: ProxmoxConnectionArgs,
   upgrades: [
     {
@@ -316,6 +316,12 @@ export const model = {
       toVersion: "2026.11.14.2",
       description:
         "Additive: createFromImage takes bios (seabios default, or ovmf for UEFI with an EFI vars disk) and machine (e.g. q35). Existing calls send the same VM config as before, plus an explicit bios=seabios",
+      upgradeAttributes: dropRemovedAuthArgs,
+    },
+    {
+      toVersion: "2026.12.05.1",
+      description:
+        "Additive: createFromImage takes an optional pool and puts the new VM in it, so rights on /pool/{pool} reach a VM that is made again with the same vmid. The vm resource records that pool. Existing calls send the same VM config as before",
       upgradeAttributes: dropRemovedAuthArgs,
     },
   ],

@@ -21,6 +21,7 @@ import {
   fetchWithCurl,
   hasUnresolvedAuth,
   nodePath,
+  POOL_NAME_RE,
   ProxmoxConnectionArgs,
   pveCall,
   resolveAuth,
@@ -84,9 +85,6 @@ const TOKEN_NAME_RE = /^[A-Za-z][A-Za-z0-9._-]{1,63}$/;
 
 /** Role name: letters, digits, `_` or `-`. */
 const ROLE_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
-
-/** Pool name: no `/`, so no nested pools. */
-const POOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 
 /** Built-in role names that `ensureSnapshotAccess` never uses as its role. */
 const RESERVED_ROLE_NAMES = ["administrator", "noaccess"];

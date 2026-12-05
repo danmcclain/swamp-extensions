@@ -509,6 +509,9 @@ export function createMethodLogger(context: { logger?: unknown }) {
   };
 }
 
+/** A Proxmox pool name: one name, no `/`, so no nested pools. */
+export const POOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
+
 /** Global arguments shared by every `@dmc/proxmox` model that calls the API. */
 export const ProxmoxConnectionArgs = z.object({
   apiUrl: z.string().describe(

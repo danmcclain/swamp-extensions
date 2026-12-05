@@ -255,6 +255,33 @@ Deno.test("createFromImage with bios ovmf adds an EFI vars disk on diskStorage, 
   assertEquals(create.get("machine"), "q35");
 });
 
+Deno.test("createFromImage puts the VM in pool and records it", async () => {
+  const { calls, written } = await runCreate({ pool: "image-build" }, [
+    ...createOk,
+    cloudInitOk,
+  ]);
+
+  assertEquals(formBody(calls[0]).get("pool"), "image-build");
+  assertEquals(written.pool, "image-build");
+});
+
+Deno.test("createFromImage without pool sends no pool and records none", async () => {
+  const { calls, written } = await runCreate({}, [...createOk, cloudInitOk]);
+
+  assertEquals(formBody(calls[0]).has("pool"), false);
+  assertEquals("pool" in written, false);
+});
+
+Deno.test("createFromImage rejects a pool name with a / or a comma", () => {
+  for (const pool of ["a/b", "a,b", ""]) {
+    assertEquals(
+      createFromImage.arguments.safeParse({ ...baseCreateArgs, pool }).success,
+      false,
+      pool,
+    );
+  }
+});
+
 Deno.test("createFromImage rejects an unknown bios and a malformed machine", () => {
   assertEquals(
     createFromImage.arguments.safeParse({ ...baseCreateArgs, bios: "uefi" })

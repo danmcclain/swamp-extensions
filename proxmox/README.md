@@ -267,6 +267,13 @@ are methods of `@dmc/proxmox/vm`.
   | `machine`       | Proxmox's (`i440fx`)    | QEMU machine type, e.g. `q35`                                                                                                             |
   | `networkBridge` | `vmbr0`                 |                                                                                                                                           |
   | `ipConfig`      | `ip=dhcp`               |                                                                                                                                           |
+  | `pool`          | none                    | pool to put the new VM in; it must exist                                                                                                  |
+
+  With `pool`, `VM.Allocate` on `/pool/{pool}` is enough to create the VM, in
+  place of `VM.Allocate` on `/vms/{vmid}`. Proxmox removes a VM's own
+  `/vms/{vmid}` ACLs when the VM is deleted, but rights on the pool stay, so
+  they hold again for a VM made again with the same vmid (for example, a
+  template that is rebuilt).
 
   If a step after the VM is created fails (the disk resize or cloud-init),
   `createFromImage` deletes that new, never-started VM with its disks, so a

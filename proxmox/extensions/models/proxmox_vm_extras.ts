@@ -3,6 +3,7 @@ import {
   authHeaders,
   fetchWithCurl,
   hasUnresolvedAuth,
+  POOL_NAME_RE,
   type ProxmoxAuth,
   resolveAuth,
   type TlsOptions,
@@ -648,6 +649,12 @@ export const vmExtraMethods = {
         .describe(
           "QEMU machine type, e.g. q35 (default: Proxmox's default, i440fx)",
         ),
+      pool: z.string()
+        .regex(POOL_NAME_RE, "pool must be one pool name")
+        .optional()
+        .describe(
+          "Pool to put the new VM in (it must exist). With a pool, VM.Allocate on /pool/{pool} is enough to create the VM, in place of VM.Allocate on /vms/{vmid}; rights on the pool outlive the VM, so they hold again for a VM made again with the same vmid",
+        ),
     }),
     execute: async (args, context) => {
       const { apiUrl, node } = context.globalArgs;
@@ -671,6 +678,7 @@ export const vmExtraMethods = {
         diskSize,
         bios,
         machine,
+        pool,
       } = args;
       context.logger.info(
         "Creating VM {vmName} on {node} from image {importFrom}",
@@ -705,7 +713,11 @@ export const vmExtraMethods = {
         log(`VM ID: ${vmid}`);
       }
 
-      log(`Creating VM "${vmName}" (${vmid}) with import-from=${importFrom}`);
+      log(
+        `Creating VM "${vmName}" (${vmid}) with import-from=${importFrom}${
+          pool ? ` in pool ${pool}` : ""
+        }`,
+      );
       const createParams = new URLSearchParams({
         vmid: String(vmid),
         name: vmName,
@@ -729,6 +741,7 @@ export const vmExtraMethods = {
         );
       }
       if (machine) createParams.set("machine", machine);
+      if (pool) createParams.set("pool", pool);
 
       const createResp = await fetchWithCurl(
         `${apiUrl}/api2/json/nodes/${node}/qemu`,
@@ -867,6 +880,7 @@ export const vmExtraMethods = {
         status: "stopped",
         ip: null,
         success: true,
+        ...(pool ? { pool } : {}),
         logs: logs.join("\n"),
         timestamp: new Date().toISOString(),
       });
