@@ -138,6 +138,121 @@ const SetConfigArgs = z.object({
   ),
 });
 
+const ReadHostKeyArgs = z.object({
+  vmName: VmNameArg,
+  waitSeconds: z.number().int().min(0).max(600).default(60).describe(
+    "Seconds to keep asking while the guest agent cannot read the key yet (it starts before the key is made or labelled)",
+  ),
+  pollInterval: z.number().int().min(1).max(60).default(5).describe(
+    "Seconds between attempts",
+  ),
+});
+
+/** The one file readHostKey reads. There is no path argument. */
+export const HOST_KEY_PATH = "/etc/ssh/ssh_host_ed25519_key.pub";
+
+/** "ssh-ed25519 <base64 key blob>", with an optional comment after it. */
+const HOST_KEY_LINE_RE =
+  /^ssh-ed25519 (AAAAC3NzaC1lZDI1NTE5[A-Za-z0-9+/]+={0,2})(?: [\x20-\x7e]*)?$/;
+
+/** The SSH wire form of an ed25519 public key: string "ssh-ed25519", string <32 bytes>. */
+const ED25519_BLOB_PREFIX = [
+  0,
+  0,
+  0,
+  11,
+  ...new TextEncoder().encode("ssh-ed25519"),
+  0,
+  0,
+  0,
+  32,
+];
+
+/**
+ * Check what the guest agent read from {@link HOST_KEY_PATH}: exactly one
+ * line `ssh-ed25519 <blob>` (an optional comment is dropped), whose blob is
+ * an ed25519 public key in SSH wire form. Returns the key without the comment
+ * and its OpenSSH SHA256 fingerprint. Throws on anything else, so a caller
+ * never pins a key it did not check.
+ */
+export async function parseHostKey(
+  content: string,
+): Promise<{ hostKey: string; fingerprint: string }> {
+  const text = content.endsWith("\n") ? content.slice(0, -1) : content;
+  if (text.includes("\n") || text.includes("\r")) {
+    throw new Error(`${HOST_KEY_PATH} must hold exactly one line`);
+  }
+  const m = HOST_KEY_LINE_RE.exec(text);
+  if (!m) {
+    throw new Error(
+      `${HOST_KEY_PATH} does not hold an ssh-ed25519 public key line`,
+    );
+  }
+  let blob: Uint8Array<ArrayBuffer>;
+  try {
+    blob = Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0));
+  } catch {
+    throw new Error(`${HOST_KEY_PATH}: the key is not valid base64`);
+  }
+  const prefixOk = blob.length === ED25519_BLOB_PREFIX.length + 32 &&
+    ED25519_BLOB_PREFIX.every((b, i) => blob[i] === b);
+  if (!prefixOk) {
+    throw new Error(`${HOST_KEY_PATH}: the key is not an ed25519 public key`);
+  }
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", blob),
+  );
+  const fingerprint = "SHA256:" +
+    btoa(String.fromCharCode(...digest)).replace(/=+$/, "");
+  return { hostKey: `ssh-ed25519 ${m[1]}`, fingerprint };
+}
+
+/**
+ * A context whose writeResource keeps the pool that the prior `vm` resource
+ * of the same name and vmid recorded (clone or createFromImage set it), so
+ * the latest data still names the pool after start, shutdown, setConfig or
+ * convertToTemplate. A deleted VM and a VM with another vmid get no pool.
+ * Used by lookup, start, stop, shutdown, setBootOrder, setConfig,
+ * convertToTemplate and sync.
+ */
+export function keepPool<C extends Ctx>(context: C): C {
+  const read = context.readResource;
+  if (!read) return context;
+  return {
+    ...context,
+    writeResource: async (spec: string, name: string, data: unknown) => {
+      const d = data as Record<string, unknown> | null;
+      if (
+        spec === "vm" && d && typeof d.vmid === "number" &&
+        d.pool === undefined && d.status !== "deleted"
+      ) {
+        // The pool is a record only: a failed read keeps the write, without
+        // it, rather than fail a method whose Proxmox call already ran.
+        const prior = await read(name).catch(() => null);
+        if (
+          prior && prior.vmid === d.vmid && typeof prior.pool === "string" &&
+          POOL_NAME_RE.test(prior.pool)
+        ) {
+          return context.writeResource(spec, name, { ...d, pool: prior.pool });
+        }
+      }
+      return context.writeResource(spec, name, data);
+    },
+  };
+}
+
+const HostKeyDataSchema = z.object({
+  vmid: z.number(),
+  vmName: z.string(),
+  path: z.string().describe("The file the guest agent read"),
+  hostKey: z.string().describe(
+    "The host key, `ssh-ed25519 <base64>`, without comment: the key part of a known_hosts line",
+  ),
+  fingerprint: z.string().describe("OpenSSH SHA256 fingerprint of the key"),
+  logs: z.string().optional(),
+  timestamp: z.string(),
+});
+
 /** Same shape as `@keeb/proxmox/vm`'s `vm` resource, so the extras write it unchanged. */
 const VmDataSchema = z.object({
   vmid: z.number(),
@@ -285,7 +400,7 @@ function runTask(g: VmGlobalArgs, auth: PveAuth, upid: unknown) {
 /** Swamp model definition for `@dmc/proxmox/vm`. */
 export const model = {
   type: "@dmc/proxmox/vm",
-  version: "2026.12.05.1",
+  version: "2026.12.06.1",
   globalArguments: ProxmoxConnectionArgs,
   upgrades: [
     {
@@ -324,11 +439,24 @@ export const model = {
         "Additive: createFromImage takes an optional pool and puts the new VM in it, so rights on /pool/{pool} reach a VM that is made again with the same vmid. The vm resource records that pool. Existing calls send the same VM config as before",
       upgradeAttributes: dropRemovedAuthArgs,
     },
+    {
+      toVersion: "2026.12.06.1",
+      description:
+        "Additive: new method readHostKey reads the VM's /etc/ssh/ssh_host_ed25519_key.pub through the guest agent and records the checked key and its fingerprint (resource hostKey), for an SSH host key pin. lookup, start, stop, shutdown, setBootOrder, setConfig, convertToTemplate and sync now keep the pool that the prior vm resource of the same vmid recorded. No argument changes",
+      upgradeAttributes: dropRemovedAuthArgs,
+    },
   ],
   resources: {
     vm: {
       description: "VM operation result",
       schema: VmDataSchema,
+      lifetime: "infinite",
+      garbageCollection: 10,
+    },
+    hostKey: {
+      description:
+        "A VM's SSH host public key, read through the guest agent (readHostKey); named <vmName>-host-key",
+      schema: HostKeyDataSchema,
       lifetime: "infinite",
       garbageCollection: 10,
     },
@@ -349,6 +477,7 @@ export const model = {
         "Look up VM by name, return vmid and IP if running. Needs: VM.Audit; VM.GuestAgent.Audit for the IP.",
       arguments: LookupArgs,
       execute: async (args: z.infer<typeof LookupArgs>, context: Ctx) => {
+        context = keepPool(context);
         const { vmName } = args;
         const g = context.globalArgs;
         const log = createMethodLogger(context);
@@ -390,6 +519,7 @@ export const model = {
         "Start VM if stopped (idempotent), wait for IP. Needs: VM.PowerMgmt, VM.Audit; VM.GuestAgent.Audit for the IP.",
       arguments: StartArgs,
       execute: async (args: z.infer<typeof StartArgs>, context: Ctx) => {
+        context = keepPool(context);
         const {
           vmName,
           waitSeconds = 120,
@@ -476,6 +606,7 @@ export const model = {
       description: "Stop a VM by name. Needs: VM.PowerMgmt, VM.Audit.",
       arguments: StopArgs,
       execute: async (args: z.infer<typeof StopArgs>, context: Ctx) => {
+        context = keepPool(context);
         const { vmName } = args;
         const g = context.globalArgs;
         const log = createMethodLogger(context);
@@ -627,6 +758,7 @@ export const model = {
         "Shut a VM down cleanly (ACPI, or the guest agent when the VM has it on) and wait until it is stopped; no-op when it is stopped. Fails when the guest is still running after timeoutSeconds: it never forces a stop (stop does that). Needs: VM.PowerMgmt, VM.Audit.",
       arguments: ShutdownArgs,
       execute: async (args: z.infer<typeof ShutdownArgs>, context: Ctx) => {
+        context = keepPool(context);
         const { vmName, timeoutSeconds } = args;
         const g = context.globalArgs;
         const log = createMethodLogger(context);
@@ -895,6 +1027,7 @@ export const model = {
         args: z.infer<typeof ConvertToTemplateArgs>,
         context: Ctx,
       ) => {
+        context = keepPool(context);
         const { vmName } = args;
         const g = context.globalArgs;
         const log = createMethodLogger(context);
@@ -953,6 +1086,7 @@ export const model = {
         "Set VM boot order via Proxmox API. Needs: VM.Config.Options, VM.Audit.",
       arguments: SetBootOrderArgs,
       execute: async (args: z.infer<typeof SetBootOrderArgs>, context: Ctx) => {
+        context = keepPool(context);
         const { vmName, boot } = args;
         const g = context.globalArgs;
         const log = createMethodLogger(context);
@@ -994,6 +1128,7 @@ export const model = {
         "Set arbitrary VM config options via Proxmox API (e.g. agent, memory, cores). Needs: the matching VM.Config.* privilege, VM.Audit.",
       arguments: SetConfigArgs,
       execute: async (args: z.infer<typeof SetConfigArgs>, context: Ctx) => {
+        context = keepPool(context);
         const { vmName, config } = args;
         const configParams = new URLSearchParams();
         for (const [key, value] of Object.entries(config ?? {})) {
@@ -1042,6 +1177,7 @@ export const model = {
         "Sync all VMs from Proxmox — writes a named resource per VM. Needs: VM.Audit (only audited VMs are listed); VM.GuestAgent.Audit for IPs.",
       arguments: z.object({}),
       execute: async (_args: Record<string, never>, context: Ctx) => {
+        context = keepPool(context);
         const g = context.globalArgs;
         const log = createMethodLogger(context);
         log.info("Syncing all VMs from node {node}", { node: g.node });
@@ -1080,6 +1216,95 @@ export const model = {
 
         log.info("Complete: {count} VMs synced", { count: handles.length });
         return { dataHandles: handles };
+      },
+    },
+
+    readHostKey: {
+      description:
+        `Read the VM's SSH host public key, ${HOST_KEY_PATH}, through the guest agent, check it is one ssh-ed25519 key, and record it with its SHA256 fingerprint (resource hostKey, <vmName>-host-key), so an SSH step can pin it with no trust on first use. Retries for waitSeconds while the agent cannot read it. The guest must allow guest-file-open/read/close and let qemu-ga read the file. Needs: VM.GuestAgent.FileRead (VM.Monitor before Proxmox VE 9), VM.Audit.`,
+      arguments: ReadHostKeyArgs,
+      execute: async (
+        args: z.infer<typeof ReadHostKeyArgs>,
+        context: Ctx,
+      ) => {
+        const { vmName, waitSeconds, pollInterval } = args;
+        const g = context.globalArgs;
+        const log = createMethodLogger(context);
+        log.info("Reading the SSH host key of VM {vmName} on node {node}", {
+          vmName,
+          node: g.node,
+        });
+
+        const auth = await vmAuth(g);
+        const vm = await resolveVm(g, auth, vmName);
+        if (vm.status !== "running") {
+          throw new Error(
+            `VM "${vmName}" (vmid ${vm.vmid}) is ${
+              vm.status ?? "not running"
+            }: the guest agent answers only while it runs`,
+          );
+        }
+        const url = nodePath(
+          g,
+          `/qemu/${vm.vmid}/agent/file-read?file=${
+            encodeURIComponent(HOST_KEY_PATH)
+          }`,
+        );
+        const deadline = Date.now() + waitSeconds * 1000;
+        let lastError = "";
+        while (true) {
+          try {
+            const data = await pveCall(
+              g,
+              auth,
+              "GET",
+              url,
+              `Reading ${HOST_KEY_PATH} of VM ${vmName}`,
+            ) as { content?: unknown; truncated?: unknown } | null;
+            if (data?.truncated) {
+              throw new Error(`${HOST_KEY_PATH} was truncated`);
+            }
+            if (typeof data?.content !== "string") {
+              throw new Error(`no content for ${HOST_KEY_PATH}`);
+            }
+            // A key that the agent read but that fails the check is final:
+            // no retry.
+            const { hostKey, fingerprint } = await parseHostKey(data.content);
+            log.info("Host key of VM {vmName}: {fingerprint}", {
+              vmName,
+              fingerprint,
+            });
+            const handle = await context.writeResource(
+              "hostKey",
+              `${vmName}-host-key`,
+              {
+                vmid: vm.vmid,
+                vmName,
+                path: HOST_KEY_PATH,
+                hostKey,
+                fingerprint,
+                logs: log.text(),
+                timestamp: new Date().toISOString(),
+              },
+            );
+            return { dataHandles: [handle] };
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            // Retry only what a starting guest can cause: an agent error
+            // (HTTP 5xx, e.g. not running yet, or the file not made or
+            // labelled yet) or an empty answer. A refused token is final.
+            const retry = /failed: HTTP 5\d\d/.test(msg) ||
+              msg.startsWith("no content");
+            if (!retry) throw e;
+            lastError = msg;
+          }
+          if (Date.now() + pollInterval * 1000 > deadline) break;
+          log.info("Guest agent could not read the key yet, retrying", {});
+          await new Promise((r) => setTimeout(r, pollInterval * 1000));
+        }
+        throw new Error(
+          `Could not read ${HOST_KEY_PATH} of VM "${vmName}" through the guest agent within ${waitSeconds}s: ${lastError}`,
+        );
       },
     },
 

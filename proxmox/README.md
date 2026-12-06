@@ -77,6 +77,21 @@ QEMU VM (and LXC) lifecycle: `lookup`, `start`, `stop`, `create`, `delete`,
   it on) and wait until it is stopped. It does nothing for a stopped VM. When
   the guest is still running after `timeoutSeconds` (default 300), the method
   fails: it never forces a stop. `stop` is the hard power-off.
+- `readHostKey` — read the VM's SSH host public key,
+  `/etc/ssh/ssh_host_ed25519_key.pub`, through the guest agent. It has no path
+  input. The file must hold exactly one `ssh-ed25519` key; anything else fails
+  the method. It records the key (without comment) and its SHA256 fingerprint in
+  the `hostKey` resource `<vmName>-host-key`, so an SSH step can pin the key
+  instead of trusting it on first use, for example with
+  `KnownHostsCommand=/usr/bin/echo <address> <hostKey>`. It retries agent errors
+  for `waitSeconds` (default 60): the agent can start before the key exists. The
+  guest's agent must allow `guest-file-open`, `guest-file-read` and
+  `guest-file-close`, and SELinux must let it read the file. Stock RHEL-family
+  cloud images allow neither.
+
+`lookup`, `start`, `stop`, `shutdown`, `setBootOrder`, `setConfig`,
+`convertToTemplate` and `sync` keep the `pool` that the VM's prior `vm` resource
+recorded (from `clone` or `createFromImage`), when the vmid is the same.
 
 **Global arguments:** `apiUrl`, `node`, `skipTlsVerify`, `caCert`, and auth (see
 [Authentication](#authentication) and [TLS](#tls)).

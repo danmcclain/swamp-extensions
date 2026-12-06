@@ -9,6 +9,7 @@ import {
   createModelTestContext,
   withMockedCommand,
 } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import * as vmModule from "./proxmox_vm.ts";
 import { model } from "./proxmox_vm.ts";
 import * as extras from "./proxmox_vm_extras.ts";
 
@@ -626,4 +627,297 @@ Deno.test("shutdown arguments: timeoutSeconds defaults to 300 and stays in 10..3
   assertFalse(args.safeParse({ vmName: "x", timeoutSeconds: 5 }).success);
   assertFalse(args.safeParse({ vmName: "x", timeoutSeconds: 4000 }).success);
   assertFalse(args.safeParse({ vmName: "x", timeoutSeconds: 30.5 }).success);
+});
+
+// ---- readHostKey and the kept pool (2026.12.06.1) ----
+
+/** A throwaway test key, made for this fixture only. */
+const FIXTURE_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH7rM/Zspfes0+SlWLzzXef0YrZFFLtovpJ7l3TuVBIV";
+const FIXTURE_FP = "SHA256:zcvxuV5sch80kcz/QFIr4qxLe3ZB3USHBLYQiO33b7Y";
+const FILE_READ =
+  "/nodes/pve/qemu/9200/agent/file-read?file=%2Fetc%2Fssh%2Fssh_host_ed25519_key.pub";
+const tplVm = (status: string) => ({
+  data: [{ vmid: 9200, name: "runner-template-9200", status }],
+});
+
+/**
+ * Route curl calls by "METHOD suffix"; each value is a list of
+ * [status, body] answers, the last one repeated.
+ */
+function statusRouter(routes: Record<string, [number, unknown][]>) {
+  const seen: Seen[] = [];
+  const queues = new Map<string, [number, unknown][]>();
+  const handler = (_cmd: string, args: string[]) => {
+    const method = args[args.indexOf("-X") + 1];
+    const url = args[args.length - 1];
+    const k = args.indexOf("-K");
+    seen.push({
+      method,
+      url,
+      headers: k === -1 ? "" : Deno.readTextFileSync(args[k + 1]),
+    });
+    for (const [key, answers] of Object.entries(routes)) {
+      const [m, suffix] = key.split(" ");
+      if (m !== method || !url.endsWith(suffix)) continue;
+      if (!queues.has(key)) queues.set(key, [...answers]);
+      const q = queues.get(key)!;
+      const [status, body] = q.length > 1 ? q.shift()! : q[0];
+      return httpOutput(status, body);
+    }
+    return httpOutput(404, { errors: { path: `no route ${method} ${url}` } });
+  };
+  return { seen, handler };
+}
+
+async function runHostKey(
+  routes: Record<string, [number, unknown][]>,
+  input: Record<string, unknown> = {},
+) {
+  const { context, getWrittenResources } = testContext({ globalArgs });
+  const r = statusRouter(routes);
+  const args = model.methods.readHostKey.arguments.parse({
+    vmName: "runner-template-9200",
+    waitSeconds: 0,
+    pollInterval: 1,
+    ...input,
+  });
+  let error: Error | null = null;
+  try {
+    await withMockedCommand(
+      r.handler,
+      () => model.methods.readHostKey.execute(args, context),
+    );
+  } catch (e) {
+    error = e as Error;
+  }
+  return { seen: r.seen, written: getWrittenResources(), error };
+}
+
+Deno.test("parseHostKey accepts one ed25519 line, drops the comment, and gives the OpenSSH fingerprint", async () => {
+  for (
+    const content of [
+      `${FIXTURE_KEY} root@fixture\n`,
+      `${FIXTURE_KEY}\n`,
+      FIXTURE_KEY,
+    ]
+  ) {
+    assertEquals(await vmModule.parseHostKey(content), {
+      hostKey: FIXTURE_KEY,
+      fingerprint: FIXTURE_FP,
+    });
+  }
+});
+
+Deno.test("parseHostKey refuses two lines, other key types, a bad blob and control characters", async () => {
+  const blob = FIXTURE_KEY.split(" ")[1];
+  for (
+    const content of [
+      `${FIXTURE_KEY}\n${FIXTURE_KEY}\n`,
+      `${FIXTURE_KEY}\r\n`,
+      "",
+      "\n",
+      `ssh-rsa ${blob}`,
+      `ecdsa-sha2-nistp256 ${blob}`,
+      // The ssh-ed25519 prefix, but a blob 3 bytes short.
+      `ssh-ed25519 ${blob.slice(0, -4)}`,
+      // Right prefix, padded to the wrong length.
+      `ssh-ed25519 ${blob}AAAA`,
+      `${FIXTURE_KEY} root\tx`,
+      ` ${FIXTURE_KEY}`,
+      `@cert-authority * ${FIXTURE_KEY}`,
+    ]
+  ) {
+    await assertRejects(
+      () => vmModule.parseHostKey(content),
+      Error,
+      undefined,
+      JSON.stringify(content),
+    );
+  }
+});
+
+Deno.test("readHostKey reads only the ed25519 host key through the agent and records it with its fingerprint", async () => {
+  const r = await runHostKey({
+    "GET /nodes/pve/qemu": [[200, tplVm("running")]],
+    [`GET ${FILE_READ}`]: [[200, {
+      data: { content: `${FIXTURE_KEY} root@fixture\n`, "bytes-read": 98 },
+    }]],
+  });
+  assertEquals(r.error, null);
+  assertTokenOnly(r.seen);
+  assertFalse(r.seen.some((s) => s.method !== "GET"));
+  assertEquals(r.written.length, 1);
+  assertEquals(r.written[0].name, "runner-template-9200-host-key");
+  const data = r.written[0].data as Record<string, unknown>;
+  assertEquals(data.vmid, 9200);
+  assertEquals(data.path, "/etc/ssh/ssh_host_ed25519_key.pub");
+  assertEquals(data.hostKey, FIXTURE_KEY);
+  assertEquals(data.fingerprint, FIXTURE_FP);
+});
+
+Deno.test("readHostKey retries agent errors until the key can be read", async () => {
+  const r = await runHostKey({
+    "GET /nodes/pve/qemu": [[200, tplVm("running")]],
+    [`GET ${FILE_READ}`]: [
+      [500, { message: "failed to open file: Permission denied" }],
+      [500, { message: "QEMU guest agent is not running" }],
+      [200, { data: { content: `${FIXTURE_KEY}\n` } }],
+    ],
+  }, { waitSeconds: 5, pollInterval: 1 });
+  assertEquals(r.error, null);
+  assertEquals(r.seen.filter((s) => s.url.includes("file-read")).length, 3);
+  assertEquals(
+    (r.written[0].data as Record<string, unknown>).fingerprint,
+    FIXTURE_FP,
+  );
+});
+
+Deno.test("readHostKey fails with no data on a refused token, a bad key, truncation, a stopped VM or a timeout", async () => {
+  const cases: [Record<string, [number, unknown][]>, string][] = [
+    [{
+      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
+      [`GET ${FILE_READ}`]: [[403, { message: "Permission check failed" }]],
+    }, "HTTP 403"],
+    [{
+      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
+      [`GET ${FILE_READ}`]: [[200, {
+        data: { content: `${FIXTURE_KEY}\n${FIXTURE_KEY}\n` },
+      }]],
+    }, "exactly one line"],
+    [{
+      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
+      [`GET ${FILE_READ}`]: [[200, {
+        data: { content: FIXTURE_KEY, truncated: true },
+      }]],
+    }, "truncated"],
+    [{
+      "GET /nodes/pve/qemu": [[200, tplVm("stopped")]],
+    }, "is stopped"],
+    [{
+      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
+      [`GET ${FILE_READ}`]: [[500, { message: "agent not running" }]],
+    }, "within 0s"],
+  ];
+  for (const [routes, msg] of cases) {
+    const r = await runHostKey(routes);
+    assert(r.error, msg);
+    assertStringIncludes(r.error.message, msg);
+    assertEquals(r.written, [], msg);
+  }
+});
+
+Deno.test("readHostKey arguments have no path and bound the wait", () => {
+  const args = model.methods.readHostKey.arguments;
+  const parsed = args.parse({ vmName: "x", path: "/etc/shadow" });
+  assertFalse("path" in parsed);
+  assertEquals(parsed.waitSeconds, 60);
+  assertFalse(args.safeParse({ vmName: "x", waitSeconds: 601 }).success);
+  assertFalse(args.safeParse({ vmName: "x", pollInterval: 0 }).success);
+});
+
+async function runStart(stored: Record<string, Record<string, unknown>>) {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs,
+    storedResources: stored,
+  });
+  const { handler } = router({
+    "GET /nodes/pve/qemu": tplVm("running"),
+    "GET /nodes/pve/qemu/9200/agent/network-get-interfaces": {
+      data: {
+        result: [{
+          name: "eth0",
+          "ip-addresses": [{
+            "ip-address-type": "ipv4",
+            "ip-address": "192.0.2.50",
+          }],
+        }],
+      },
+    },
+  });
+  const args = model.methods.start.arguments.parse({
+    vmName: "runner-template-9200",
+    waitSeconds: 0,
+  });
+  await withMockedCommand(
+    handler,
+    () => model.methods.start.execute(args, context as unknown as Ctx),
+  );
+  return getWrittenResources()[0].data as Record<string, unknown>;
+}
+
+Deno.test("start keeps the pool that the prior vm resource of the same vmid recorded", async () => {
+  const data = await runStart({
+    "runner-template-9200": {
+      vmid: 9200,
+      vmName: "runner-template-9200",
+      pool: "image-build",
+      timestamp: "2026-12-06T00:00:00.000Z",
+    },
+  });
+  assertEquals(data.pool, "image-build");
+  assertEquals(data.ip, "192.0.2.50");
+});
+
+Deno.test("start keeps no pool from another vmid, a bad name or no prior data", async () => {
+  for (
+    const prior of [
+      { vmid: 9201, pool: "image-build" },
+      { vmid: 9200, pool: "a/b" },
+      { vmid: 9200 },
+      null,
+    ]
+  ) {
+    const data = await runStart(
+      prior
+        ? {
+          "runner-template-9200": {
+            ...prior,
+            vmName: "runner-template-9200",
+            timestamp: "2026-12-06T00:00:00.000Z",
+          },
+        }
+        : {},
+    );
+    assertFalse("pool" in data, JSON.stringify(prior));
+  }
+});
+
+Deno.test("keepPool leaves deleted VMs, other specs and an explicit pool alone", async () => {
+  const writes: unknown[] = [];
+  const base = {
+    globalArgs,
+    writeResource: (_s: string, name: string, data: unknown) => {
+      writes.push(data);
+      return Promise.resolve({ name });
+    },
+    readResource: () =>
+      Promise.resolve({ vmid: 9200, pool: "image-build" } as Record<
+        string,
+        unknown
+      >),
+  } as unknown as Ctx;
+  const ctx = vmModule.keepPool(base);
+  await ctx.writeResource("vm", "v", { vmid: 9200, status: "deleted" });
+  await ctx.writeResource("hostKey", "v-host-key", { vmid: 9200 });
+  await ctx.writeResource("vm", "v", { vmid: 9200, pool: "other" });
+  assertEquals(writes, [
+    { vmid: 9200, status: "deleted" },
+    { vmid: 9200 },
+    { vmid: 9200, pool: "other" },
+  ]);
+});
+
+Deno.test("keepPool writes without a pool when the prior read fails", async () => {
+  const writes: unknown[] = [];
+  const ctx = vmModule.keepPool({
+    globalArgs,
+    writeResource: (_s: string, name: string, data: unknown) => {
+      writes.push(data);
+      return Promise.resolve({ name });
+    },
+    readResource: () => Promise.reject(new Error("datastore down")),
+  } as unknown as Ctx);
+  await ctx.writeResource("vm", "v", { vmid: 9200, status: "running" });
+  assertEquals(writes, [{ vmid: 9200, status: "running" }]);
 });
