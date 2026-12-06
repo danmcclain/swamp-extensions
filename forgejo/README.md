@@ -1,14 +1,20 @@
 # @dmc/forgejo
 
-Forgejo site-administrator work for
-[swamp](https://github.com/swamp-club/swamp), over the Forgejo API.
+Forgejo work for [swamp](https://github.com/swamp-club/swamp), over the Forgejo
+API, in two types:
+
+- `@dmc/forgejo/admin`: site-administrator work (accounts, repositories, tokens,
+  keys, branch protection, merge styles);
+- `@dmc/forgejo/repo`: the work of a normal account on a repository: open a pull
+  request, read its state and checks, start a Forgejo Actions workflow and wait
+  until a run ends. See [`@dmc/forgejo/repo`](#dmcforgejorepo).
 
 The type `@dmc/forgejo/admin` makes a limited service account, gives it a
 repository, and makes an access token for it. It was written for accounts that
 own CI runners. For example, a test runner pool registers its runners with the
 token of a separate account, so it never holds the token of the main account.
 
-## Methods
+## Methods of `@dmc/forgejo/admin`
 
 | Method                   | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -20,7 +26,7 @@ token of a separate account, so it never holds the token of the main account.
 | `ensureBranchProtection` | Makes or changes the protection rule of one branch on many repositories of one owner (`repos`: a list, or `all` with `exclude`): direct push `denied` (pull requests only), limited to a push allowlist, or `allowed`; a merge allowlist (an empty list lets any writer merge); and, when given, dismiss stale approvals, `requiredApprovals`, `approvalsAllowlist` (only these users' approvals count; an empty list lets any writer's approval count) and `statusChecks` (required status checks per named repository; an empty list turns them off). Keeps every setting that is not given, and the status checks of repositories that `statusChecks` does not name. Each push or merge allowlist user must be the owner or have write access, and each approvals allowlist user read access, because Forgejo silently drops other users; each rule is read back and must match. Never deletes a rule. |
 | `ensureMergeStyles`      | Sets the merge styles of many repositories of one owner (`repos`: a list, or `all` with `exclude`): the allowed styles (every other style is turned off), the default style, and, when given, rebase update and delete-branch-after-merge. Repositories with pull requests off are skipped. Each repository is read back and must match.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
-All methods:
+All `@dmc/forgejo/admin` methods:
 
 - are a dry run by default (`dryRun: true`). A dry run reads and plans, and
   writes nothing.
@@ -168,6 +174,95 @@ keys, Verify: sign the shown token with the key). There is no API for it
 (`routers/web/user/setting/keys.go`), so `ensureUserKey` reports `verified` but
 cannot set it.
 
+## `@dmc/forgejo/repo`
+
+Repository work of a normal account. It refuses a site administrator's token
+(each method and the `token-is-not-admin` check read `GET /user`), and it has
+**no merge method**, so a swamp run of this type cannot merge a pull request.
+
+| Method              | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `openPullRequest`   | Opens a pull request from `head` to `base` (default `main`) in the same repository. An open pull request from the same head to the same base is reported `unchanged` and is not opened again (its title and body are not changed). Dry run by default. Blocks on a missing repository or branch, an archived repository, pull requests turned off, or head equal to base.                                                                                       |
+| `pullRequestStatus` | Reads one pull request once: open or closed, draft, merged (when, by whom, merge commit), mergeable, head and base, and the combined commit status of the head with each status context (`checksState` is `none` when the head has no status). Changes nothing and never polls.                                                                                                                                                                                 |
+| `dispatchWorkflow`  | Starts a workflow that has a `workflow_dispatch` trigger, on a branch (default `main`), with string `inputs`, and records the run id, run number and jobs that Forgejo gives back (`return_run_info`). Each live run starts a new run. Dry run by default. Blocks on a missing repository, branch or workflow file (`.forgejo/workflows` or `.gitea/workflows`), an archived repository, or Actions turned off. Inputs are stored in data: never pass a secret. |
+| `waitRun`           | Waits until a run ends, reading it every `pollSeconds` (default 15) up to `timeoutSeconds` (default 3600, at most 21600), then records its state, its jobs, and the last `logTailLines` (default 50) log lines of each failed or cancelled job. Changes nothing in Forgejo.                                                                                                                                                                                     |
+
+`waitRun` names the run in one of two ways, and `workflow` is always required:
+
+- `runId`, from the `dispatch` data of `dispatchWorkflow`. The run must belong
+  to `workflow`, else the method fails.
+- `headSha` and `event` (`push`, `pull_request` or `schedule`): the newest run
+  of `workflow` for that commit and event. The run may appear after the method
+  starts (a push run starts a few seconds after the push), so "no run yet" is
+  read again until the timeout. Forgejo shows an empty event for a
+  `workflow_dispatch` run, so find those by `runId`.
+
+It fails when the run does not end in time (always), and, with `requireSuccess`
+(default `true`), when it ends with any state but `success` (`failure`,
+`cancelled`, `skipped`). A network error or HTTP 5xx is read again; any other
+error fails at once. With `requireSuccess: false` a failed run is recorded and
+the method passes, so a later step can branch on `outcome`.
+
+swamp holds the model lock for the whole method run, so a wait of 30 minutes
+blocks every other method of the same definition. Give the waits their own
+definition (for example `forgejo-wait`) and run the other methods on another.
+
+```bash
+swamp model create @dmc/forgejo/repo forgejo-wait \
+  --global-arg apiUrl=https://forgejo.example.com \
+  --global-arg token='${{ vault.get(forgejo, "Forgejo bot token/credential") }}'
+```
+
+A workflow that starts the runner self-test and goes on only when it passes:
+
+```yaml
+- name: start-selftest
+  task:
+    type: behavior
+    behavior: forgejo-repo
+    methodName: dispatchWorkflow
+    inputs:
+      owner: acme
+      repo: infra
+      workflow: runner-selftest.yml
+      dryRun: false
+- name: wait-selftest
+  dependsOn: [{ step: start-selftest, condition: { type: succeeded } }]
+  task:
+    type: behavior
+    behavior: forgejo-wait
+    methodName: waitRun
+    inputs:
+      owner: acme
+      repo: infra
+      workflow: runner-selftest.yml
+      runId: ${{ data.latest("forgejo-repo", "acme--infra--dispatch--runner-selftest-yml").attributes.runId }}
+      timeoutSeconds: 1800
+```
+
+### Data of `@dmc/forgejo/repo`
+
+| Resource            | Data name                                 | Content                                                                                       |
+| ------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `pullRequest`       | `{owner}--{repo}--pr--{head}-{hash}`      | Plan, blockers, number, URL and head commit of `openPullRequest`                              |
+| `pullRequestStatus` | `{owner}--{repo}--pr-{number}`            | State, merge result, mergeable, head commit and each status check of `pullRequestStatus`      |
+| `dispatch`          | `{owner}--{repo}--dispatch--{stem}-{ext}` | Plan, blockers, inputs, run id, run number, jobs and URL of `dispatchWorkflow`                |
+| `run`               | `{owner}--{repo}--run--{stem}-{ext}`      | `outcome` (`success`, `failed`, `timeout`), state, jobs and failed job log tails of `waitRun` |
+
+`{head}` is the branch in lowercase with each run of other characters as `-`,
+and `{hash}` the first 8 hex characters of SHA-256 of the exact branch name, so
+two branches never share a name. `{stem}-{ext}` is the workflow file name with
+its dot as `-` (`runner-selftest.yml` gives `runner-selftest-yml`); workflow
+file names must be lowercase letters and digits in groups joined by single
+hyphens, then `.yml` or `.yaml`.
+
+### Token of `@dmc/forgejo/repo`
+
+`write:repository` and `read:user` for every method (`read:repository` is enough
+for `pullRequestStatus` and `waitRun`). `ensureUserToken` of
+`@dmc/forgejo/admin` can make it for a normal account with exactly these scopes
+and store it in the vault.
+
 ## Facts from the Forgejo source
 
 From Forgejo v16.0.6 (tag `v16.0.6`, commit 1aa1394):
@@ -186,7 +281,7 @@ From Forgejo v16.0.6 (tag `v16.0.6`, commit 1aa1394):
 ## Development
 
 ```bash
-~/.swamp/deno/deno check extensions/models/forgejo_admin.ts
+~/.swamp/deno/deno check extensions/models/forgejo_admin.ts extensions/models/forgejo_repo.ts
 ~/.swamp/deno/deno test -A extensions/models/
 ```
 

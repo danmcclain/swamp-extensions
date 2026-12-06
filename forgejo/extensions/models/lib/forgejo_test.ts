@@ -120,3 +120,25 @@ Deno.test("generatePassword gives each character class and is random", () => {
     assertEquals(/^[A-Za-z0-9_-]+$/.test(p), true);
   }
 });
+
+Deno.test("ForgejoClient keeps a raw body as text and sends the Accept header given", async () => {
+  let accept = "";
+  const c = new ForgejoClient(
+    { apiUrl: "https://forgejo.test", token: TOKEN },
+    (_i, init) => {
+      accept = (init.headers as Record<string, string>)["Accept"];
+      return Promise.resolve(new Response("42\n", { status: 200 }));
+    },
+  );
+  const raw = await c.call({
+    method: "GET",
+    path: "/x",
+    accept: "text/plain",
+    raw: true,
+  });
+  assertEquals(accept, "text/plain");
+  assertEquals(raw.body, "42\n");
+  const parsed = await c.call({ method: "GET", path: "/x" });
+  assertEquals(accept, "application/json");
+  assertEquals(parsed.body, 42);
+});

@@ -25,6 +25,15 @@ export const ForgejoConnectionArgs = z.object({
 /** The connection arguments as the methods see them. */
 export type ForgejoConnection = z.infer<typeof ForgejoConnectionArgs>;
 
+/** Global arguments of `@dmc/forgejo/repo`: the same fields, but the token
+ *  belongs to a normal account (the type refuses a site administrator's). */
+export const ForgejoUserConnectionArgs = z.object({
+  apiUrl: ForgejoConnectionArgs.shape.apiUrl,
+  token: z.string().describe(
+    "Forgejo access token of a normal account, never a site administrator (write:repository and read:user for every method; read:repository and read:user for the read-only methods). Wire it from a vault.",
+  ).meta({ sensitive: true }),
+});
+
 /** Forgejo usernames this extension manages: lowercase letters and digits in
  *  groups joined by single hyphens, 2 to 39 characters. No `--`, so a data
  *  name `{owner}--{repo}` splits in one way only. */
@@ -103,6 +112,10 @@ export interface ApiCall {
   token?: string;
   /** Extra secrets to remove from error texts (a password in the body). */
   secrets?: string[];
+  /** Accept header; application/json when not given. */
+  accept?: string;
+  /** Keep the body as text and do not parse it as JSON. */
+  raw?: boolean;
 }
 
 /** The function that makes the HTTP request; tests replace it. */
@@ -133,7 +146,7 @@ export class ForgejoClient {
     const secrets = [this.#token, token, ...(c.secrets ?? [])];
     const headers: Record<string, string> = {
       "Authorization": `token ${token}`,
-      "Accept": "application/json",
+      "Accept": c.accept ?? "application/json",
     };
     let body: string | undefined;
     if (c.body !== undefined) {
@@ -163,7 +176,9 @@ export class ForgejoClient {
       );
     }
     let parsed: unknown = null;
-    if (text) {
+    if (c.raw) {
+      parsed = text;
+    } else if (text) {
       try {
         parsed = JSON.parse(text);
       } catch {
