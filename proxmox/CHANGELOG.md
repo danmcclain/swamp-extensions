@@ -1,0 +1,124 @@
+# Changelog: @dmc/proxmox
+
+Each release that is published to the swamp registry, newest first. The date is
+the publish date (UTC). The tag `proxmox/<version>` marks the published commit.
+
+The entries up to 2026-12-07 were filled in later, from the registry release
+notes and the git history. Their tags are on the last commit with that version
+before the publish time, so such a tag can differ a little from the published
+archive. A release with no tag has no matching commit in this repository (it was
+published before the monorepo, or from a squashed branch).
+
+## 2026.12.06.1 (2026-12-07)
+
+New vm method readHostKey reads the ed25519 SSH host public key through the
+guest agent, checks it, and records it with its SHA256 fingerprint, for a host
+key pin. start, shutdown, setConfig, convertToTemplate and the other status
+methods keep the pool that clone or createFromImage recorded. No argument
+changes.
+
+## 2026.12.05.1 (2026-12-05)
+
+createFromImage takes an optional pool and puts the new VM in it, so rights on
+/pool/{pool} reach a VM made again with the same vmid. The vm resource records
+the pool. Existing calls are unchanged.
+
+## 2026.11.18.1 (2026-11-18)
+
+Breaking: ensureRunnerPoolAccess and its runnerPoolAccess and runnerPoolToken
+resources are removed. New ensureTokenAccess makes a least-privilege Proxmox API
+token from a policy the definition gives (user, token, pool role, other grants
+and templates, each with exact privileges; data {name}-access and {name}-token).
+It keeps every check of the old method and refuses privileges that change access
+or reach a node's shell. Migration: give the old roles and privileges with name
+runner-pool; a dry run must report unchanged. See the README section 'Upgrading
+to 2026.11.18.1'.
+
+## 2026.11.15.1 (2026-11-16)
+
+ensureRunnerPoolAccess: the pool role adds Pool.Audit, so the runner-pool token
+can read pool membership (without it /cluster/resources leaves out each guest's
+pool). A pool role made by an earlier release blocks the run until it is re-run
+with updateRoles: true.
+
+## 2026.11.14.3 (2026-11-15)
+
+- Runner-pool token reads clone addresses
+
+## 2026.11.14.2 (2026-11-15)
+
+- createFromImage bios and machine
+
+## 2026.11.14.1 (2026-11-14)
+
+- Add vm shutdown
+
+## 2026.11.13.1 (2026-11-13)
+
+- Use placeholder storage and bridge names in examples and tests
+- Keep runner templates out of the pool the token controls
+- Add vm clone and convertToTemplate
+- Add ensureRunnerPoolAccess for a CI runner-pool token
+
+## 2026.11.07.1 (2026-11-08)
+
+- **Breaking:** Least-privilege snapshot token, cluster health and token-only
+  auth
+
+## 2026.10.26.1 (2026-10-26)
+
+- API-token auth, own node and vm types
+
+## 2026.10.25.1 (2026-10-25)
+
+Part of the squash merge `39a12e6` (API-token auth, own node and vm types). No
+tag.
+
+## 2026.10.22.1 (2026-10-22)
+
+- createFromImage hardware inputs, diskSize, cleanup on failure
+
+## 2026.10.01.1 (2026-10-01)
+
+- One snapshot per CT update, post-update health grace
+
+## 2026.09.30.3 (2026-09-30)
+
+- community-script: `serviceActiveCommand` for Alpine/OpenRC.
+
+## 2026.09.30.2 (2026-09-30)
+
+- Pre-flight checks on every method that makes a change (community-script and
+  vm).
+
+Part of the squash merge `3d3baa2`. No tag.
+
+## 2026.09.30.1 (2026-09-30)
+
+- community-script: `osManaged` and `packageName`, so an app that the OS package
+  manager installs reports the package candidate as `latestVersion` and the
+  upstream release as `upstreamVersion`.
+- Real infrastructure names removed from the published files; `sshModel` is
+  required; structured logs in every method.
+
+Part of the squash merge `3d3baa2`. No tag.
+
+## 2026.09.18.1 (2026-09-18)
+
+Published from a commit that is not in the shared history of this repository. No
+tag.
+
+## 2026.09.13.1 (2026-09-14)
+
+The oldest release in this changelog. The monorepo restructure (`2987995`)
+brought the extension into this repository.
+
+## 2026.07.18.1 (2026-07-18)
+
+Published from a commit that is not in the shared history of this repository. No
+tag.
+
+## 2026.06.30.1 (2026-06-30)
+
+Published from a commit that is not in the shared history of this repository. No
+tag.

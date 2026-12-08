@@ -1,0 +1,70 @@
+# Changelog: @dmc/patch
+
+Each release that is published to the swamp registry, newest first. The date is
+the publish date (UTC). The tag `patch/<version>` marks the published commit.
+
+The entries up to 2026-12-07 were filled in later, from the registry release
+notes and the git history. Their tags are on the last commit with that version
+before the publish time, so such a tag can differ a little from the published
+archive. A release with no tag has no matching commit in this repository (it was
+published before the monorepo, or from a squashed branch).
+
+## Unreleased
+
+On main as version 2026.11.27.1, not published yet:
+
+- Busy guards hold updates and reboots while a host is in use
+- Read docker health from the State JSON for Docker 29
+
+## 2026.11.14.1 (2026-11-14)
+
+- Audit the patch login through the root login
+- Report the login's group names in the user probe
+
+## 2026.11.11.3 (2026-11-12)
+
+- Let the docker inventory producer reach the registry
+
+## 2026.11.11.2 (2026-11-11)
+
+- Name a bad pending-update line by number, not by its text
+- List pending updates by name in the scan
+
+## 2026.11.11.1 (2026-11-11)
+
+- Count dnf updates through a cache-only root check
+
+## 2026.11.07.1 (2026-11-08)
+
+- **Breaking:** Restricted access login with exact sudo grants
+
+## 2026.10.25.1 (2026-10-25)
+
+- Declare the MIT license; no passthrough in the OS updater example
+- Say checkupdates needs fakeroot when it falls back
+- Report Arch's osVersion as its BUILD_ID
+- Document the osUpdater contract and pacman
+- Pacman support and a pluggable osUpdater contract
+
+## 2026.10.16.1 (2026-10-17)
+
+- No fake package diffs; one bad snapshot record no longer stops a prune
+- Reach every machine through one Transport; one safeOsUpdate flow
+- Make safeOsUpdate decide the same way on every machine kind
+- Document the updater and snapshotter contracts; list @dmc/patch in the repo
+  README
+- Pluggable snapshotter; run the source updater on every machine kind
+- Cancel http health-check response bodies (fix connection leak)
+- Make the app updater (source) pluggable
+
+## 2026.10.09.1 (2026-10-09)
+
+- Retired machines, clearRetired, in-process runModel, fan-out scan
+
+## 2026.10.01.1 (2026-10-01)
+
+- One snapshot per CT update, post-update health grace
+
+## 2026.09.30.1 (2026-09-30)
+
+First release of @dmc/patch.

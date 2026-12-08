@@ -1,0 +1,53 @@
+# Changelog: @dmc/forgejo
+
+Each release that is published to the swamp registry, newest first. The date is
+the publish date (UTC). The tag `forgejo/<version>` marks the published commit.
+
+The entries up to 2026-12-07 were filled in later, from the registry release
+notes and the git history. Their tags are on the last commit with that version
+before the publish time, so such a tag can differ a little from the published
+archive. A release with no tag has no matching commit in this repository (it was
+published before the monorepo, or from a squashed branch).
+
+## 2026.12.06.1 (2026-12-07)
+
+New type @dmc/forgejo/repo for a normal account's token (it refuses a site
+administrator's token and has no merge method): openPullRequest (idempotent for
+an open pull request with the same head and base; dry run by default),
+pullRequestStatus (state, merge result and each status check, read once),
+dispatchWorkflow (workflow_dispatch with inputs; records the run id; dry run by
+default) and waitRun (waits for a run by id, or by commit and event, with a
+timeout; records jobs and failed job log tails; fails unless the run succeeds).
+@dmc/forgejo/admin does not change.
+
+## 2026.11.28.4 (2026-11-29)
+
+ensureBranchProtection: requiredApprovals, approvalsAllowlist and per-repository
+required statusChecks. Contexts that would break Forgejo's glob match are
+refused.
+
+## 2026.11.28.3 (2026-11-28)
+
+New method ensureMergeStyles: the allowed merge styles (others turned off), the
+default style, rebase update and delete-branch-after-merge on many repositories
+(a list or "all", with exclude). Fast-forward only keeps commit signatures.
+Includes 2026.11.28.2 (not published separately): ensureBranchProtection with
+push and merge allowlists, and the breaking ensureCollaborator fan-out (repos in
+place of repo).
+
+## 2026.11.28.1 (2026-11-28)
+
+Additive. New methods: ensureCollaborator (add a non-admin user to an existing
+repository, also one an admin owns, with a permission; equal permission is
+unchanged) and ensureUserKey (add one ed25519 or ECDSA public key to a non-admin
+account; refuses private keys, RSA and multi-line text; data keeps no key).
+Forgejo verifies SSH commit signatures only for a key its own user verified in
+the web UI.
+
+## 2026.11.27.1 (2026-11-28)
+
+First release. @dmc/forgejo/admin: ensureUser (limited local account with a
+generated password, vaulted), ensureRepo (repository as admin, Actions on,
+collaborators), ensureUserToken (exact non-admin scopes, checked with GET /user,
+vaulted). Dry run by default; blockers fail the run; never manages a site
+administrator.
