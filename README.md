@@ -10,13 +10,13 @@ loads independently.
 
 ## Extensions
 
-| Name                   | Kind          | Description                                                                                   |
-| ---------------------- | ------------- | --------------------------------------------------------------------------------------------- |
-| `@dmc/unifi-networks`  | model + reports | Query UniFi Network sites (VLANs, firewall zones/policies, clients, WiFi) via the official integration API, mapped together, with firewall-summary and zone-matrix reports. See [unifi-networks/README.md](unifi-networks/README.md). |
-| `@dmc/proxmox`         | models        | Proxmox VE VM/LXC lifecycle operations, cloud-image storage, and snapshot-guarded updates for community-scripts LXCs, extending the `@keeb/proxmox` family. See [proxmox/README.md](proxmox/README.md). |
-| `@dmc/fastmail`        | model + reports | Fastmail email-organization pipeline over JMAP — scan senders (flagging bulk/newsletter mail), generate Sieve scripts sorting senders into folders, and plan/apply moves, with audit, coverage, and plan reports. See [fastmail/README.md](fastmail/README.md). |
-| `@dmc/patch`           | model + reports | Agentless fleet patch management over `@swamp/ssh` — scan Proxmox VMs/CTs, bare metal and VPSs for pending updates, apply them snapshot-guarded and health-checked with automatic rollback, and keep an auditable history. App updaters, snapshotters and OS updaters are pluggable: bring your own model without upstreaming it. Built-in OS support: apt, dnf, apk and pacman. See [patch/README.md](patch/README.md). |
-| `@dmc/forgejo`         | model         | Forgejo site-administrator work over the API, dry run first: a limited service account with a generated password, its repository with Actions and collaborators, and an access token with exact non-admin scopes. New passwords and tokens are vaulted, never in data. See [forgejo/README.md](forgejo/README.md). |
+| Name                  | Kind            | Description                                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@dmc/unifi-networks` | model + reports | Query UniFi Network sites (VLANs, firewall zones/policies, clients, WiFi) via the official integration API, mapped together, with firewall-summary and zone-matrix reports. See [unifi-networks/README.md](unifi-networks/README.md).                                                                                                                                                                                    |
+| `@dmc/proxmox`        | models          | Proxmox VE VM/LXC lifecycle operations, cloud-image storage, and snapshot-guarded updates for community-scripts LXCs, extending the `@keeb/proxmox` family. See [proxmox/README.md](proxmox/README.md).                                                                                                                                                                                                                  |
+| `@dmc/fastmail`       | model + reports | Fastmail email-organization pipeline over JMAP — scan senders (flagging bulk/newsletter mail), generate Sieve scripts sorting senders into folders, and plan/apply moves, with audit, coverage, and plan reports. See [fastmail/README.md](fastmail/README.md).                                                                                                                                                          |
+| `@dmc/patch`          | model + reports | Agentless fleet patch management over `@swamp/ssh` — scan Proxmox VMs/CTs, bare metal and VPSs for pending updates, apply them snapshot-guarded and health-checked with automatic rollback, and keep an auditable history. App updaters, snapshotters and OS updaters are pluggable: bring your own model without upstreaming it. Built-in OS support: apt, dnf, apk and pacman. See [patch/README.md](patch/README.md). |
+| `@dmc/forgejo`        | model           | Forgejo site-administrator work over the API, dry run first: a limited service account with a generated password, its repository with Actions and collaborators, and an access token with exact non-admin scopes. New passwords and tokens are vaulted, never in data. See [forgejo/README.md](forgejo/README.md).                                                                                                       |
 
 ## Layout
 
@@ -26,6 +26,7 @@ swamp-extensions/            # this repo (umbrella container)
     .swamp.yaml
     manifest.yaml            # manifest, README, LICENSE at the extension root
     README.md
+    CHANGELOG.md             # one entry per published release
     LICENSE.txt
     extensions/
       models/                # TypeScript model definitions
@@ -69,8 +70,8 @@ swamp repo init <extension-name> --tool none
 # write <extension-name>/manifest.yaml, plus README.md and LICENSE.txt
 ```
 
-`--tool none` skips AI-tool scaffolding so Claude tooling stays only at the
-top level. Then add a row to the Extensions table above.
+`--tool none` skips AI-tool scaffolding so Claude tooling stays only at the top
+level. Then add a row to the Extensions table above.
 
 ## Using these locally
 
@@ -84,9 +85,32 @@ swamp extension source add /path/to/swamp-extensions/*
 
 ## Publishing
 
-Each extension carries its own `manifest.yaml`. Publish from the extension's
-directory with the `swamp-extension-publish` flow:
+Each extension carries its own `manifest.yaml` and `CHANGELOG.md`. A release
+goes like this:
 
-```bash
-swamp extension push unifi-networks/manifest.yaml --dry-run --json
-```
+1. In the release PR, bump `version` in `manifest.yaml` and add an entry above
+   the newest release in `CHANGELOG.md`: `## <version> (<publish date, UTC>)`,
+   then the notes. The notes are what the registry shows, so the PR review
+   covers them.
+2. After the merge, publish the merged commit from the extension's directory.
+   Run the dry run first; the adversarial-review report must match the content
+   hash that it prints. The release notes come from the changelog entry:
+
+   ```bash
+   cd forgejo
+   swamp extension push manifest.yaml --dry-run --json
+   v=$(sed -n 's/^version: "\(.*\)"/\1/p' manifest.yaml)
+   notes=$(awk -v v="$v" 'index($0, "## " v " ") == 1 {f = 1; next} /^## / && f {exit} f' CHANGELOG.md)
+   swamp extension push manifest.yaml --json --visibility public --channel stable --release-notes "$notes"
+   ```
+
+3. Tag the published commit `<extension>/<version>` with a signed, annotated
+   tag, and push the tag:
+
+   ```bash
+   git tag -s -m "@dmc/forgejo $v" "forgejo/$v"
+   git push origin "forgejo/$v"
+   ```
+
+Tag only a version that is published. A merged version that is not published
+stays under `## Unreleased` in its changelog.
