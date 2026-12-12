@@ -11,8 +11,13 @@ published before the monorepo, or from a squashed branch).
 
 ## Unreleased
 
-On main as version 2026.11.22.1, not published yet:
+On main as version 2026.12.11.1, not published yet:
 
+- email_plan runs a Sieve interpreter on each message instead of the setups. It
+  runs the `sieve_generate` script, and with `baseScript` the full Fastmail
+  script with the generated blocks put in. `setups` is now ignored. The plan
+  adds `alsoMailboxes` per move, and `script`, `notFiled`, `unsupported` and
+  `approximations`, which the plan report shows.
 - File setups compile only scan-driven rules
 
 ## 2026.09.15.1 (2026-09-15)

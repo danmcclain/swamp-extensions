@@ -1,4 +1,11 @@
 import { z } from "npm:zod@^4.4.3";
+import {
+  type FileAction,
+  parseSieve,
+  ruleLabel,
+  runSieve,
+  spliceGenerated,
+} from "./lib/sieve.ts";
 
 // ---------------------------------------------------------------------------
 // @dmc/fastmail — a Fastmail email-organization pipeline over JMAP:
@@ -385,6 +392,9 @@ const PlanMoveSchema = z.object({
   mailboxId: z.string().nullable(),
   matchedBy: z.string(),
   keepInbox: z.boolean().default(false), // true = add label, leave in Inbox
+  // Further mailboxes the sieve files a copy into (fileinto :copy beyond the
+  // first destination). Recorded for review; email_move files only `category`.
+  alsoMailboxes: z.array(z.string()).default([]),
 });
 const PlanResourceSchema = z.object({
   generatedAt: z.string(),
@@ -394,6 +404,23 @@ const PlanResourceSchema = z.object({
   leftInInbox: z.number(),
   byDestination: z.record(z.string(), z.number()),
   moves: z.array(PlanMoveSchema),
+  // The sieve script the plan ran (never stored, only described).
+  script: z.object({
+    kind: z.enum(["full", "generated-only"]).describe(
+      "full: baseScript with the generated blocks put in; generated-only: the generated blocks alone",
+    ),
+    sha256: z.string(),
+    lines: z.number(),
+    replacedBlocks: z.array(z.string()),
+    insertedBlocks: z.array(z.string()),
+  }).nullable().default(null),
+  // Messages the sieve does not file into a mailbox (discard, reject, or a
+  // redirect without :copy) — email_move does not act on them.
+  notFiled: z.record(z.string(), z.number()).default({}),
+  // Commands/tests the interpreter does not run, and results it took from a
+  // default (thread keywords, envelope, …), each with the messages affected.
+  unsupported: z.record(z.string(), z.number()).default({}),
+  approximations: z.record(z.string(), z.number()).default({}),
 });
 
 // A sender the current rules leave in the inbox, with why it stayed.
@@ -836,6 +863,141 @@ function neededHeaders(setups: SetupLike[]): string[] {
   return [...names];
 }
 
+// ---------------------------------------------------------------------------
+// Plan from a sieve run (email_plan): resolve what the script files into to
+// mailbox ids, then decide the one move email_move can make.
+// ---------------------------------------------------------------------------
+
+/** A mailbox a sieve action resolves to. */
+interface SieveBox {
+  key: string; // mailbox id, or "path:<category>" for one that does not exist yet
+  mailboxId: string | null;
+  category: string; // "A/B", as email_move creates it when mailboxId is null
+  sievePath: string;
+  isInbox: boolean;
+}
+
+/** Mailbox lookups for resolving sieve targets. */
+interface MailboxLookup {
+  inboxId: string | null;
+  roleToId: Record<string, string>;
+  idToPath: Map<string, string>; // id → "A/B", original case
+  pathIndex: Map<string, string>; // "a/b" → id
+}
+
+function mailboxLookup(mailboxes: Mailbox[]): MailboxLookup {
+  const byId = new Map(mailboxes.map((m) => [m.id, m]));
+  const idToPath = new Map<string, string>();
+  for (const m of mailboxes) {
+    const parts: string[] = [];
+    let cur: Mailbox | undefined = m;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      parts.unshift(cur.name);
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+    }
+    idToPath.set(m.id, parts.join("/"));
+  }
+  const roleToId: Record<string, string> = {};
+  for (const m of mailboxes) if (m.role) roleToId[m.role.toLowerCase()] = m.id;
+  return {
+    inboxId: roleToId["inbox"] ?? null,
+    roleToId,
+    idToPath,
+    pathIndex: buildPathIndex(mailboxes),
+  };
+}
+
+/**
+ * Resolve one fileinto/keep to a mailbox. Order: an existing :mailboxid, then
+ * :specialuse (or a "\Junk"-style name) by role, then the name: "INBOX" is the
+ * Inbox, "INBOX.A.B" is the folder A/B (Fastmail separates with "."). A name
+ * with no mailbox yet resolves to its path with a null id (email_move creates
+ * it, as the sieve's :create would); a special use with no such mailbox is an
+ * error rather than a new folder.
+ */
+function resolveSieveBox(
+  f: FileAction,
+  mb: MailboxLookup,
+): SieveBox | { error: string } {
+  const byId = (id: string): SieveBox => ({
+    key: id,
+    mailboxId: id,
+    category: mb.idToPath.get(id) ?? id,
+    sievePath: f.mailbox,
+    isInbox: id === mb.inboxId,
+  });
+  if (f.mailboxId && mb.idToPath.has(f.mailboxId)) return byId(f.mailboxId);
+  const use = f.specialUse ?? (f.mailbox.startsWith("\\") ? f.mailbox : null);
+  if (use) {
+    const id = mb.roleToId[use.replace(/^\\+/, "").toLowerCase()];
+    if (id) return byId(id);
+    if (f.mailbox.startsWith("\\")) {
+      return { error: `no mailbox with special use ${use}` };
+    }
+  }
+  const name = f.mailbox;
+  if (/^inbox$/i.test(name)) {
+    return mb.inboxId ? byId(mb.inboxId) : { error: "no Inbox mailbox" };
+  }
+  const rel = name.replace(/^INBOX[./]/i, "");
+  const category = rel.split(".").join("/");
+  const id = mb.pathIndex.get(category.toLowerCase());
+  if (id) return byId(id);
+  return {
+    key: `path:${category.toLowerCase()}`,
+    mailboxId: null,
+    category,
+    sievePath: name,
+    isInbox: false,
+  };
+}
+
+/** What the plan does with one message after its sieve run. */
+type SieveOutcome =
+  | { kind: "left" }
+  | { kind: "notFiled"; reason: string }
+  | {
+    kind: "move";
+    primary: SieveBox;
+    keepInbox: boolean;
+    also: string[];
+    line: number;
+  };
+
+/**
+ * Decide the plan entry for one message. Every mailbox the script files into
+ * counts; the Inbox (an explicit or the implicit keep) means "stays in the
+ * Inbox". A message filed only into the Inbox is left; otherwise the first
+ * other mailbox is the destination, the Inbox (when also filed there) makes it
+ * a label-and-keep, and further mailboxes are listed as alsoMailboxes.
+ */
+function sieveOutcome(
+  files: FileAction[],
+  notFiledReason: string,
+  mb: MailboxLookup,
+): SieveOutcome {
+  if (files.length === 0) return { kind: "notFiled", reason: notFiledReason };
+  const boxes: Array<{ box: SieveBox; line: number }> = [];
+  for (const f of files) {
+    const r = resolveSieveBox(f, mb);
+    if ("error" in r) return { kind: "notFiled", reason: r.error };
+    if (!boxes.some((b) => b.box.key === r.key)) {
+      boxes.push({ box: r, line: f.line });
+    }
+  }
+  const others = boxes.filter((b) => !b.box.isInbox);
+  if (others.length === 0) return { kind: "left" };
+  return {
+    kind: "move",
+    primary: others[0].box,
+    keepInbox: boxes.some((b) => b.box.isInbox),
+    also: others.slice(1).map((b) => b.box.category),
+    line: others[0].line,
+  };
+}
+
 interface Destination {
   category: string;
   sievePath: string;
@@ -1055,8 +1217,22 @@ const SieveArgsSchema = z.object({
 });
 
 const PlanArgsSchema = z.object({
-  setups: z.array(SetupSchema).min(1).describe(
-    "Same setups as sieve_generate — the plan applies the identical rules.",
+  sieveSource: z.string().default("custom").describe(
+    "Name of the sieve resource sieve_generate wrote (its output.name); the plan runs its script.",
+  ),
+  baseScript: z.string().optional().describe(
+    "Your full Fastmail sieve script, as exported (Settings → Filters → Edit custom Sieve code). " +
+      "The generated blocks replace the @dmc/fastmail blocks in it, so the plan runs the script " +
+      "Fastmail will run, static code included. Pass it as --input baseScript=@<file> with " +
+      "--literal-inputs. Not stored; the plan records its hash. Without it, only the generated " +
+      "blocks run.",
+  ),
+  setups: z.array(SetupSchema).optional().describe(
+    "Ignored (the plan runs the sieve script); accepted so the shared config file and older " +
+      "workflows still validate.",
+  ),
+  scopes: z.any().optional().describe(
+    "Ignored; present so the shared config file is accepted by strict input validation.",
   ),
   mailboxRole: z.string().default("inbox").describe(
     "Mailbox to apply the sieve to (default 'inbox'; 'archive' to fix old " +
@@ -1157,7 +1333,15 @@ type Ctx = {
  */
 export const model = {
   type: "@dmc/fastmail",
-  version: "2026.11.22.1",
+  version: "2026.12.11.1",
+  upgrades: [
+    {
+      toVersion: "2026.12.11.1",
+      description:
+        "email_plan runs the sieve script (sieve_generate output, optionally put into the full Fastmail script) instead of the setups; global arguments unchanged",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   globalArguments: GlobalArgsSchema,
   checks: {
     "valid-api-token": {
@@ -1749,7 +1933,7 @@ export const model = {
 
     email_plan: {
       description:
-        "Plan applying the sieve to existing mail: classify a mailbox's messages to destination folders using the SAME rules as sieve_generate, producing a message-id → destination mapping for manual review (executed later by email_move). Read-only — moves nothing.",
+        "Plan applying the sieve to existing mail by running the real sieve script on each message: the generated blocks from sieve_generate, put into your full Fastmail script when baseScript is given (static code, spam filing and UI rules included). Produces a message-id → destination mapping for manual review (executed later by email_move), with the interpreter's unsupported commands and approximations. Read-only — moves nothing.",
       arguments: PlanArgsSchema,
       execute: async (args: z.infer<typeof PlanArgsSchema>, context: Ctx) => {
         const apiToken = resolveReadToken(context.globalArgs);
@@ -1761,11 +1945,43 @@ export const model = {
           apiToken,
           accountId,
         );
-        const pathIndex = buildPathIndex(mailboxes);
-        const roleToId: Record<string, string> = {};
-        for (const mb of mailboxes) {
-          if (mb.role) roleToId[mb.role.toLowerCase()] = mb.id;
+        const lookup = mailboxLookup(mailboxes);
+        const roleToId = lookup.roleToId;
+
+        // The script to run: the generated blocks from sieve_generate, put
+        // into the full Fastmail script when one is given. Parsed before any
+        // mail is fetched, so a bad script fails fast.
+        const generated = await context.readResource?.(args.sieveSource);
+        const generatedScript = typeof generated?.script === "string"
+          ? generated.script
+          : null;
+        if (!generatedScript) {
+          throw new Error(
+            `No sieve resource "${args.sieveSource}": run sieve_generate (the build-sieves workflow) first.`,
+          );
         }
+        let scriptText = generatedScript;
+        let replacedBlocks: string[] = [];
+        let insertedBlocks: string[] = [];
+        if (args.baseScript && args.baseScript.trim()) {
+          const s = spliceGenerated(args.baseScript, generatedScript);
+          scriptText = s.script;
+          replacedBlocks = s.replaced;
+          insertedBlocks = s.inserted;
+        } else {
+          context.logger?.info(
+            "No baseScript: running the generated blocks alone (no Fastmail static code, spam filing or UI rules)",
+          );
+        }
+        const script = parseSieve(scriptText);
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(scriptText),
+        );
+        const sha256 = [...new Uint8Array(digest)].map((b) =>
+          b.toString(16).padStart(2, "0")
+        ).join("");
+
         const explicit = args.inMailbox && args.inMailbox.trim()
           ? args.inMailbox.trim()
           : null;
@@ -1791,89 +2007,87 @@ export const model = {
           filter,
           cap,
         );
-        const setups = args.setups as unknown as SetupLike[];
-        const hdrNames = neededHeaders(setups);
+        // All raw headers: the script may test any of them.
         const emails = await getEmailBatch(
           session.apiUrl,
           apiToken,
           accountId,
           ids,
-          [
-            "id",
-            "from",
-            "to",
-            "cc",
-            "bcc",
-            "subject",
-            "receivedAt",
-            "header:List-Id:asText",
-            "header:List-Unsubscribe",
-            ...hdrNames.map((n) => `header:${n}:asText`),
-          ],
+          ["id", "from", "subject", "receivedAt", "size", "headers"],
         );
 
         const moves: Array<Record<string, unknown>> = [];
         const byDestination: Record<string, number> = {};
+        const notFiled: Record<string, number> = {};
+        const unsupported: Record<string, number> = {};
+        const approximations: Record<string, number> = {};
+        const bump = (o: Record<string, number>, k: string) => {
+          o[k] = (o[k] ?? 0) + 1;
+        };
         let leftInInbox = 0;
 
         for (const e of emails) {
           const from0 = (e.from as Array<{ name?: string; email?: string }>)
             ?.[0];
-          const addr = from0?.email?.toLowerCase();
-          if (!addr) {
+          const addr = from0?.email?.toLowerCase() ?? "";
+          const raw = (e.headers as Array<{ name?: string; value?: string }>) ??
+            [];
+          const result = runSieve(script, {
+            headers: raw.map((h) => ({
+              name: String(h.name ?? ""),
+              value: String(h.value ?? ""),
+            })),
+            size: typeof e.size === "number" ? e.size : 0,
+          }, {
+            mailboxExists: (n) =>
+              /^inbox$/i.test(n) ||
+              lookup.pathIndex.has(
+                n.replace(/^INBOX[./]/i, "").split(".").join("/").toLowerCase(),
+              ),
+            specialUseExists: (u) =>
+              !!roleToId[u.replace(/^\\+/, "").toLowerCase()],
+          });
+          for (const u of result.unsupported) bump(unsupported, u);
+          for (const a of result.approximations) bump(approximations, a);
+          const reason = result.discarded
+            ? "discard"
+            : result.rejected
+            ? "reject"
+            : result.redirects.length
+            ? "redirect"
+            : "no fileinto";
+          const out = sieveOutcome(result.files, reason, lookup);
+          if (out.kind === "left") {
             leftInInbox++;
             continue;
           }
-          const recipients: string[] = [];
-          for (const k of ["to", "cc", "bcc"]) {
-            for (const x of (e[k] as Array<{ email?: string }>) ?? []) {
-              if (x.email) recipients.push(x.email.toLowerCase());
-            }
-          }
-          const listId = cleanListId(e["header:List-Id:asText"]);
-          const listUnsub = typeof e["header:List-Unsubscribe"] === "string" &&
-            (e["header:List-Unsubscribe"] as string).trim() !== "";
-          const headers: Record<string, string> = {};
-          for (const n of hdrNames) {
-            const v = e[`header:${n}:asText`];
-            if (typeof v === "string") headers[n.toLowerCase()] = v;
-          }
-          const { dest } = classifyMessage(
-            {
-              from: addr,
-              fromName: from0?.name ?? null,
-              recipients,
-              listId,
-              isBulk: !!listId || listUnsub,
-              subject: typeof e.subject === "string" ? e.subject : null,
-              headers,
-            },
-            setups,
-            pathIndex,
-          );
-          if (!dest) {
-            leftInInbox++;
+          if (out.kind === "notFiled") {
+            bump(notFiled, out.reason);
             continue;
           }
-          byDestination[dest.category] = (byDestination[dest.category] ?? 0) +
-            1;
+          bump(byDestination, out.primary.category);
           moves.push({
             messageId: e.id as string,
             from: addr,
             subject: typeof e.subject === "string" ? e.subject : "",
             receivedAt: typeof e.receivedAt === "string" ? e.receivedAt : null,
-            category: dest.category,
-            sievePath: dest.sievePath,
-            mailboxId: dest.mailboxId,
-            matchedBy: dest.matchedBy,
-            keepInbox: dest.keepInbox,
+            category: out.primary.category,
+            sievePath: out.primary.sievePath,
+            mailboxId: out.primary.mailboxId,
+            matchedBy: ruleLabel(scriptText, out.line) ||
+              `sieve line ${out.line}`,
+            keepInbox: out.keepInbox,
+            alsoMailboxes: out.also,
           });
         }
 
-        context.logger?.info("Apply-sieve plan built", {
+        context.logger?.info("Apply-sieve plan built from {kind} sieve", {
+          kind: args.baseScript ? "full" : "generated-only",
           scanned: ids.length,
           moves: moves.length,
           leftInInbox,
+          notFiled: Object.values(notFiled).reduce((a, b) => a + b, 0),
+          unsupported: Object.keys(unsupported).length,
         });
         const handle = await context.writeResource("plan", args.name, {
           generatedAt: new Date().toISOString(),
@@ -1883,6 +2097,18 @@ export const model = {
           leftInInbox,
           byDestination,
           moves,
+          script: {
+            kind: args.baseScript && args.baseScript.trim()
+              ? "full"
+              : "generated-only",
+            sha256,
+            lines: scriptText.split("\n").length,
+            replacedBlocks,
+            insertedBlocks,
+          },
+          notFiled,
+          unsupported,
+          approximations,
         });
         return {
           dataHandles: [handle],

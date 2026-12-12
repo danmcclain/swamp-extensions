@@ -13,6 +13,7 @@ interface PlanMove {
   mailboxId: string | null;
   matchedBy: string;
   keepInbox?: boolean; // true = add label, stays in Inbox
+  alsoMailboxes?: string[]; // further :copy targets email_move does not file
 }
 interface PlanData {
   sourceMailbox: string;
@@ -21,6 +22,76 @@ interface PlanData {
   leftInInbox: number;
   byDestination: Record<string, number>;
   moves: PlanMove[];
+  script?: {
+    kind: "full" | "generated-only";
+    sha256: string;
+    lines: number;
+    replacedBlocks: string[];
+    insertedBlocks: string[];
+  } | null;
+  notFiled?: Record<string, number>;
+  unsupported?: Record<string, number>;
+  approximations?: Record<string, number>;
+}
+
+/** A "| count | key |" table, largest first, or "_none_". */
+function countTable(
+  o: Record<string, number> | undefined,
+  head: string,
+): string {
+  const rows = Object.entries(o ?? {}).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return "_none_";
+  return [
+    `| Msgs | ${head} |`,
+    "| ---: | :-- |",
+    ...rows.map(([k, n]) => `| ${n} | ${k.replace(/\|/g, "\\|")} |`),
+  ].join("\n");
+}
+
+/** The sieve section: which script ran and what the interpreter could not do. */
+function sieveSection(d: PlanData): string[] {
+  if (!d.script) return [];
+  const s = d.script;
+  const what = s.kind === "full"
+    ? `your full Fastmail script with the generated blocks put in (replaced: ${
+      s.replacedBlocks.join(", ") || "none"
+    }; inserted: ${s.insertedBlocks.join(", ") || "none"})`
+    : "the generated blocks alone — no Fastmail static code, spam filing or UI rules (pass baseScript for the full script)";
+  const alsoCount =
+    (d.moves ?? []).filter((m) => (m.alsoMailboxes ?? []).length)
+      .length;
+  const out = [
+    "## Sieve run",
+    "",
+    `- **Script:** ${what}; ${s.lines} lines, sha256 \`${
+      s.sha256.slice(0, 12)
+    }\``,
+    `- **Not filed** (discard, reject, redirect): ${
+      Object.values(d.notFiled ?? {}).reduce((a, b) => a + b, 0)
+    }`,
+    `- **Also copied elsewhere** (email_move files only the first destination): ${alsoCount}`,
+    "",
+  ];
+  if (Object.keys(d.unsupported ?? {}).length) {
+    out.push(
+      "### Unsupported — the plan may be wrong for these messages",
+      "",
+      countTable(d.unsupported, "Command or test not run"),
+      "",
+    );
+  }
+  if (Object.keys(d.approximations ?? {}).length) {
+    out.push(
+      "### Approximations — results taken from a default",
+      "",
+      countTable(d.approximations, "Approximation"),
+      "",
+    );
+  }
+  if (Object.keys(d.notFiled ?? {}).length) {
+    out.push("### Not filed", "", countTable(d.notFiled, "Reason"), "");
+  }
+  return out;
 }
 
 /**
@@ -112,6 +183,7 @@ export const report = {
       `- **Would label but keep in Inbox:** ${labelCount}`,
       `- **Left untouched in Inbox:** ${d.leftInInbox}`,
       "",
+      ...sieveSection(d),
       "## Destinations",
       "",
       "| Msgs | Folder / label | Effect |",
@@ -133,6 +205,10 @@ export const report = {
         moveCount: d.moveCount,
         leftInInbox: d.leftInInbox,
         byDestination: d.byDestination,
+        script: d.script ?? null,
+        notFiled: d.notFiled ?? {},
+        unsupported: d.unsupported ?? {},
+        approximations: d.approximations ?? {},
       },
     };
   },

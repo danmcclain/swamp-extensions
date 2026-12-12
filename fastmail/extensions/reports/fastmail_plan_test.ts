@@ -133,3 +133,58 @@ Deno.test("fastmail-plan: missing plan content reports not-found", async () => {
   );
   assertStringIncludes(markdown, "Plan data not found");
 });
+
+Deno.test("fastmail-plan: shows the sieve run, unsupported, approximations and not-filed", async () => {
+  const plan = {
+    ...PLAN,
+    moves: [
+      { ...PLAN.moves[0], alsoMailboxes: ["Archive/News"] },
+      PLAN.moves[1],
+      PLAN.moves[2],
+    ],
+    script: {
+      kind: "full",
+      sha256: "ab".repeat(32),
+      lines: 420,
+      replacedBlocks: ["rules"],
+      insertedBlocks: [],
+    },
+    notFiled: { discard: 2 },
+    unsupported: { "command frobnicate (line 9)": 5 },
+    approximations: {
+      "duplicate: no delivery history offline; always false": 7,
+    },
+  };
+  const { markdown, json } = await report.execute(
+    ctx([{ specName: "plan", name: "apply-plan", version: 1 }], {
+      "apply-plan": plan,
+    }),
+  );
+  assertStringIncludes(markdown, "## Sieve run");
+  assertStringIncludes(markdown, "full Fastmail script");
+  assertStringIncludes(markdown, "replaced: rules");
+  assertStringIncludes(markdown, "sha256 `abababababab`");
+  assertStringIncludes(
+    markdown,
+    "**Not filed** (discard, reject, redirect): 2",
+  );
+  assertStringIncludes(markdown, "only the first destination): 1");
+  assertStringIncludes(markdown, "| 5 | command frobnicate (line 9) |");
+  assertStringIncludes(
+    markdown,
+    "| 7 | duplicate: no delivery history offline; always false |",
+  );
+  assertStringIncludes(markdown, "| 2 | discard |");
+  assertEquals((json as { unsupported: Record<string, number> }).unsupported, {
+    "command frobnicate (line 9)": 5,
+  });
+});
+
+Deno.test("fastmail-plan: an older plan without sieve data has no sieve section", async () => {
+  const { markdown } = await report.execute(
+    ctx([{ specName: "plan", name: "apply-plan", version: 1 }], {
+      "apply-plan": PLAN,
+    }),
+  );
+  assertEquals(markdown.includes("## Sieve run"), false);
+});
