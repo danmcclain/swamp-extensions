@@ -1214,7 +1214,7 @@ const EnsureBranchProtectionArgs = z.object({
   statusChecks: z.record(Slug, z.array(StatusContext).max(50))
     .optional().describe(
       "Required status checks per repository: repository name to context names (* and ? match like a glob), " +
-        'e.g. {"ai-infra": ["images / build (runner-pool) (pull_request)"]}. Each named repository must be selected; ' +
+        'e.g. {"app": ["ci / test (pull_request)"]}. Each named repository must be selected; ' +
         "an empty list turns status checks off. Repositories not named keep their status checks",
     ),
   dryRun: DryRun,

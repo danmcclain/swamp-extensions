@@ -43,7 +43,7 @@ outputs**. swamp stores them in the vault and keeps only a vault reference in
 data. Nothing prints them. To read one, use a CEL expression:
 
 ```yaml
-${{ data.latest("forgejo-admin", "runner-pool-testing--runner-registration-token").attributes.token }}
+${{ data.latest("forgejo-admin", "ci-bot--runner-registration-token").attributes.token }}
 ```
 
 Forgejo shows a token only once. When a token with the same name and the same
@@ -84,8 +84,8 @@ swamp model create @dmc/forgejo/admin forgejo-admin \
 
 # Dry run first: each method writes nothing until dryRun is false.
 swamp model method run forgejo-admin ensureUser \
-  --input username=runner-pool-testing \
-  --input email=runner-pool-testing@example.com
+  --input username=ci-bot \
+  --input email=ci-bot@example.com
 ```
 
 A workflow usually runs the three methods in order: `ensureUser`, then
@@ -143,8 +143,8 @@ it merges on the first event, so set both:
 requiredApprovals: 1
 approvalsAllowlist: [dmc] # else the approval of any writer counts
 statusChecks: # per repository; repositories not named keep theirs
-  ai-infra:
-    - "images / build (runner-pool) (pull_request)"
+  app:
+    - "ci / test (pull_request)"
 ```
 
 A required status check must run on every pull request: a check that never runs

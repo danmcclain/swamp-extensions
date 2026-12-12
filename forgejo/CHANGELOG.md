@@ -9,7 +9,7 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
-## 2026.12.11.1 (unpublished)
+## 2026.12.11.1 (2026-12-12)
 
 ensureBranchProtection makes no rule on a repository that does not have the
 branch yet, such as a new, empty repository. Such a rule refused the first push
