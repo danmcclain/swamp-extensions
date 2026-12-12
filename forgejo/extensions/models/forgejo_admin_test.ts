@@ -230,6 +230,16 @@ class FakeForgejo {
       return json(200, { permission: p ?? "none" });
     }
     if (
+      method === "GET" &&
+      (m = path.match(/^\/repos\/([^/]+)\/([^/]+)\/branches\/([^/]+)$/))
+    ) {
+      const r = this.repos.get(`${m[1]}/${m[2]}`);
+      const branches = (r?.branches ?? []) as string[];
+      return branches.includes(decodeURIComponent(m[3]))
+        ? json(200, { name: m[3] })
+        : json(404, { message: "branch not found" });
+    }
+    if (
       (m = path.match(
         /^\/repos\/([^/]+)\/([^/]+)\/branch_protections(?:\/([^/]+))?$/,
       ))
@@ -820,6 +830,7 @@ function withRepo(
     allow_rebase_update: true,
     default_delete_branch_after_merge: false,
     default_merge_style: "merge",
+    branches: ["main"],
     ...extra,
   });
 }
@@ -1478,6 +1489,59 @@ Deno.test("ensureBranchProtection with all covers every owned repo", async () =>
   assertEquals(getWrittenResources()[0].data.skipped, [
     { repo: "old", reason: "archived" },
   ]);
+});
+
+Deno.test("ensureBranchProtection skips a repo without the branch and makes no rule there", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "app");
+  withRepo(fj, "dmc", "fresh", { branches: [] });
+  await model.methods.ensureBranchProtection.execute(
+    { ...protArgs, repos: "all", dryRun: false, _fetch: fj.fetcher },
+    context,
+  );
+  assertEquals(fj.writes().map((c) => c.path), [
+    "/repos/dmc/app/branch_protections",
+  ]);
+  const data = getWrittenResources()[0].data;
+  assertEquals(data.status, "applied");
+  assertEquals(
+    (data.repos as Record<string, unknown>[]).map((r) => r.repo),
+    ["app"],
+  );
+  assertEquals(data.skipped, [{ repo: "fresh", reason: "no main branch" }]);
+});
+
+Deno.test("ensureBranchProtection dry run plans no rule for a repo without the branch", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "app", { branches: [] });
+  withRepo(fj, "dmc", "tools", { branches: [] });
+  await model.methods.ensureBranchProtection.execute(
+    { ...protArgs, repos: ["app", "tools"], dryRun: true, _fetch: fj.fetcher },
+    context,
+  );
+  assertEquals(fj.writes(), []);
+  const data = getWrittenResources()[0].data;
+  assertEquals(data.status, "unchanged");
+  assertEquals(data.skipped, [
+    { repo: "app", reason: "no main branch" },
+    { repo: "tools", reason: "no main branch" },
+  ]);
+});
+
+Deno.test("ensureBranchProtection still manages an existing rule when the branch is missing", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "app");
+  withRepo(fj, "dmc", "tools", { branches: [] });
+  existingRule(fj, "tools");
+  await model.methods.ensureBranchProtection.execute(
+    { ...protArgs, repos: ["app", "tools"], dryRun: false, _fetch: fj.fetcher },
+    context,
+  );
+  assertEquals(fj.writes().map((c) => `${c.method} ${c.path}`), [
+    "POST /repos/dmc/app/branch_protections",
+    "PATCH /repos/dmc/tools/branch_protections/main",
+  ]);
+  assertEquals(getWrittenResources()[0].data.skipped, []);
 });
 
 Deno.test("ensureBranchProtection reports matching rules unchanged", async () => {

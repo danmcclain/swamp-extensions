@@ -9,6 +9,16 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.11.1 (unpublished)
+
+ensureBranchProtection makes no rule on a repository that does not have the
+branch yet, such as a new, empty repository. Such a rule refused the first push
+of the branch, also for the owner, and with no base branch there could be no
+pull request. The repository is listed in `skipped` (reason `no <rule> branch`);
+run the method again after the push. An existing rule is managed as before. The
+README no longer says that repository admins bypass a rule on push: they bypass
+it only when they merge a pull request.
+
 ## 2026.12.06.1 (2026-12-07)
 
 New type @dmc/forgejo/repo for a normal account's token (it refuses a site

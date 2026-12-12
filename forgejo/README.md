@@ -103,15 +103,26 @@ blocks the run until it is added to `exclude`, so no repository is left out
 silently. Each run reads every repository first, changes none while any blocker
 exists, and writes one record. Forgejo has no protection rule above the
 repository (no user, organization or server rules), so a fan-out run is how one
-policy covers many repositories; run it again after you make a repository.
+policy covers many repositories; run it again after you make a repository (for
+`ensureBranchProtection`, after its first push: see below).
 
 ## Branch protection
 
 Forgejo's API calls the allowlists `push_whitelist_*` and `merge_whitelist_*`;
 `ensureBranchProtection` uses the words push allowlist and merge allowlist.
-Repository admins (and site administrators) still bypass a rule, because the
-method does not set `apply_to_admins`. A typical rule for a repository where a
-service account may only open pull requests:
+Repository admins (and site administrators) can still merge a pull request that
+the rule would block, because the method does not set `apply_to_admins`. A
+direct push that the rule denies is refused for everyone, the owner too.
+
+So a rule must not come before its branch: on an empty repository it would
+refuse the first push of `main`, and with no base branch there can be no pull
+request. `ensureBranchProtection` makes no rule on a repository that does not
+have the branch yet; it lists the repository in `skipped` (reason
+`no <rule> branch`). Push the branch, then run the method again. A rule that is
+already there is managed as usual, with or without the branch.
+
+A typical rule for a repository where a service account may only open pull
+requests:
 
 ```yaml
 directPush: denied # every change comes through a merged pull request

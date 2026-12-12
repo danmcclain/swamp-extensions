@@ -1280,6 +1280,20 @@ async function getProtection(
   return ApiProtection.parse(a.body);
 }
 
+/** True when the repository has the branch (an empty repository has none). */
+async function branchExists(
+  c: ForgejoClient,
+  owner: string,
+  repo: string,
+  branch: string,
+): Promise<boolean> {
+  const path = `/repos/${seg(owner)}/${seg(repo)}/branches/${seg(branch)}`;
+  const a = await c.call({ method: "GET", path });
+  if (a.status === 404) return false;
+  if (a.status !== 200) throw new Error(`GET ${path}: HTTP ${a.status}`);
+  return true;
+}
+
 function sameSet(a: string[] | null | undefined, b: string[]): boolean {
   return sameScopes(a ?? [], b);
 }
@@ -1433,8 +1447,18 @@ async function ensureBranchProtection(
 
   type Row = z.infer<typeof ProtectionRecord>["repos"][number];
   const rows: Row[] = [];
+  const skipped = [...sel.skipped];
   const before = new Map<string, ApiProtectionT | null>();
   for (const repo of sel.names) {
+    const have = await getProtection(c, args.owner, repo, args.rule);
+    // A rule made before its branch exists blocks the first push of that
+    // branch, also for the owner, and with no base branch there can be no
+    // pull request. So a new repository gets its rule on a later run, after
+    // the branch is pushed. A rule that is already there is still managed.
+    if (!have && !await branchExists(c, args.owner, repo, args.rule)) {
+      skipped.push({ repo, reason: `no ${args.rule} branch` });
+      continue;
+    }
     for (const [u, level] of known) {
       const p = await collaboratorPermission(c, args.owner, repo, u);
       const ok = level === "read"
@@ -1446,7 +1470,6 @@ async function ensureBranchProtection(
         );
       }
     }
-    const have = await getProtection(c, args.owner, repo, args.rule);
     before.set(repo, have);
     const checks = checksFor(repo);
     const changes = protectionChanges(have, args, checks);
@@ -1473,7 +1496,7 @@ async function ensureBranchProtection(
     requiredApprovals: args.requiredApprovals ?? null,
     approvalsAllowlist: args.approvalsAllowlist ?? null,
     repos: rows,
-    skipped: sel.skipped,
+    skipped,
     blockers,
     checkedAt: new Date().toISOString(),
   });
@@ -1773,7 +1796,7 @@ async function ensureMergeStyles(
 /** The `@dmc/forgejo/admin` model. */
 export const model = {
   type: "@dmc/forgejo/admin",
-  version: "2026.11.28.4",
+  version: "2026.12.11.1",
   globalArguments: ForgejoConnectionArgs,
   upgrades: [
     {
@@ -1798,6 +1821,12 @@ export const model = {
       toVersion: "2026.11.28.4",
       description:
         "Additive: ensureBranchProtection takes requiredApprovals, approvalsAllowlist and statusChecks (per repository); each is left as is when not given. Its record adds requiredApprovals, approvalsAllowlist and statusChecksSet per repository, and statusCheckContexts now lists only the checks Forgejo enforces. No global argument changes",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.11.1",
+      description:
+        'ensureBranchProtection makes no rule on a repository that does not have the branch yet (for example a new, empty repository): such a rule would refuse the first push, also for the owner. The repository is listed in skipped with reason "no <rule> branch"; run again after the push. An existing rule is managed as before. No argument changes',
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
