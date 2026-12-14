@@ -18,6 +18,11 @@ On main as version 2026.12.11.1, not published yet:
   script with the generated blocks put in. `setups` is now ignored. The plan
   adds `alsoMailboxes` per move, and `script`, `notFiled`, `unsupported` and
   `approximations`, which the plan report shows.
+- sieve_generate also writes one `sieve` resource for each Fastmail box it fills
+  (`custom-box1`: the spam allowlist, `custom-box2`: the rules), and the paste
+  hints name the real boxes. email_plan puts a missing block in with
+  `baseScript` at the end of its box. The `# START STATIC CODE` markers are no
+  longer used, because Fastmail's script does not have them.
 - File setups compile only scan-driven rules
 
 ## 2026.09.15.1 (2026-09-15)

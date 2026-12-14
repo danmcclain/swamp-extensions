@@ -40,6 +40,34 @@ Bulk detection uses the RFC 2369 / 8058 `List-*` headers, fetched via JMAP's
 `header:{name}` property syntax (RFC 8621 §4.1.1), so newsletters become one
 fallback category rather than swallowing the whole mailbox.
 
+## Pasting into Fastmail
+
+Fastmail has no API to change Sieve code, so you paste the generated code on
+Settings → Filters & Rules → Edit custom Sieve code. That page shows Fastmail's
+own sections as fixed text, with three boxes that you can edit:
+
+| Box | Where it is                                                                       | What `sieve_generate` puts there |
+| --- | --------------------------------------------------------------------------------- | -------------------------------- |
+| 1   | After the `require` line, above `### Sieve generated for save-on-SMTP identities` | The spam allowlist               |
+| 2   | After `### Address rules`, above `### Calculate rule actions`                     | The rules                        |
+| 3   | At the end, after the backwards-compatibility `if string :is "${stop}" "Y"` test  | Nothing                          |
+
+The allowlist must be in box 1: it sets `spam` to `N` before Fastmail's spam
+protection reads it. The rules go in box 2, after the blocked senders and the
+spam protection.
+
+`sieve_generate` writes the whole custom sieve to the `sieve` resource
+`output.name` (default `custom`). It also writes one resource for each box,
+`custom-box1` and `custom-box2`, which holds only the text for that box. Replace
+the text between `### BEGIN @dmc/fastmail <block> {{{` and its `### }}}` with
+the new block. A box resource with an empty `script` means that the block is not
+in use: remove it from that box.
+
+```bash
+swamp data query 'behavior("my-fastmail") && name == "custom-box2"' \
+  --select content.script | pbcopy
+```
+
 ## Planning with the real script
 
 `email_plan` does not guess from the rules config. It runs a Sieve interpreter
@@ -50,11 +78,11 @@ plan shows what Fastmail will do:
   `custom`).
 - With `baseScript`, it puts the generated blocks into your **full** Fastmail
   script: it replaces each `### BEGIN @dmc/fastmail <block>` … `### END` block,
-  or inserts a missing block next to the `# START STATIC CODE` /
-  `# END STATIC CODE` markers. The static code (spam filing), the rules you made
-  in the Fastmail UI, and your own Sieve code then run too. Export the script
-  from Settings → Filters & Rules → Edit custom Sieve code and pass it as a
-  file:
+  or inserts a missing block at the end of its Fastmail box (see
+  [Pasting into Fastmail](#pasting-into-fastmail)). Fastmail's own sections
+  (blocked senders, spam protection, filing), the rules you made in the Fastmail
+  UI, and your own Sieve code then run too. Export the script from Settings →
+  Filters & Rules → Edit custom Sieve code and pass it as a file:
 
   ```bash
   swamp model method run my-fastmail email_plan \

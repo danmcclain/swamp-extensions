@@ -1,5 +1,6 @@
 import { z } from "npm:zod@^4.4.3";
 import {
+  boxFor,
   type FileAction,
   parseSieve,
   ruleLabel,
@@ -380,6 +381,9 @@ const SieveResourceSchema = z.object({
     count: z.number(),
   })).default([]),
   script: z.string(),
+  // The Fastmail box this script is pasted into (1-3), for a per-box resource.
+  box: z.number().optional(),
+  where: z.string().optional(),
 });
 
 const PlanMoveSchema = z.object({
@@ -1212,7 +1216,8 @@ const SieveArgsSchema = z.object({
       "Resource name for the assembled custom sieve.",
     ),
   }).default({ name: "custom" }).describe(
-    "Assembles all fastmail setups into one custom-sieve resource (two paste-slots).",
+    "Assembles all fastmail setups into one custom-sieve resource, plus one resource per " +
+      "Fastmail box (<name>-box1, <name>-box2) holding only the text to paste there.",
   ),
 });
 
@@ -1661,7 +1666,7 @@ export const model = {
             mailboxId: pathIndex.get(cat.toLowerCase()) ?? null,
           };
         };
-        // Custom-sieve slots: allowlist runs before STATIC, rules after.
+        // Custom-sieve blocks: the allowlist goes in Fastmail's box 1, rules in box 2.
         const allowBlocks: string[] = [];
         const ruleBlocks: string[] = [];
 
@@ -1884,45 +1889,69 @@ export const model = {
           });
         }
 
-        // Assemble the two-slot custom sieve (no require; Fastmail's covers it).
-        const parts: string[] = [
-          "# @dmc/fastmail custom sieve — paste each marked block into its slot",
-          "# in your Fastmail custom sieve (around your # START/END STATIC CODE).",
+        // Assemble the custom sieve (no require; Fastmail's covers it). Each
+        // marked block goes in its own Fastmail box (see boxFor).
+        const blocks: { title: string; text: string }[] = [];
+        for (
+          const [title, body] of [
+            ["spam allowlist", allowBlocks],
+            ["rules", ruleBlocks],
+          ] as const
+        ) {
+          if (!body.length) continue;
+          const where = boxFor(title).where;
+          blocks.push({
+            title,
+            text: markedBlock(title, `PASTE IN ${where}`, body.join("\n")),
+          });
+        }
+        const generatedAt = new Date().toISOString();
+        const source = args.setups.map((s) => s.name).join("+");
+        const sieveRecord = (script: string) => ({
+          generatedAt,
+          source,
+          folderPrefix: "(custom)",
+          mode: "custom",
+          categories: [],
+          matchCount: (script.match(/jmapquery text:/g) ?? []).length,
+          ...zero,
+          script,
+        });
+        const customScript = [
+          "# @dmc/fastmail custom sieve — paste each marked block into the",
+          "# Fastmail box its hint names (Settings -> Filters & Rules -> Edit",
+          `# custom Sieve code), or take the ${args.output.name}-box<N> resources,`,
+          "# which hold one box each.",
           "# No `require` line here — Fastmail's own require already covers these.",
           "",
-        ];
-        if (allowBlocks.length) {
-          parts.push(markedBlock(
-            "spam allowlist",
-            "PASTE BEFORE your `# START STATIC CODE`",
-            allowBlocks.join("\n"),
-          ));
-        }
-        if (ruleBlocks.length) {
-          parts.push(markedBlock(
-            "rules",
-            "PASTE AFTER your `# END STATIC CODE` (where RULE GENERATED was)",
-            ruleBlocks.join("\n"),
-          ));
-        }
-        const customScript = parts.join("\n");
-        const outHandle = await context.writeResource(
-          "sieve",
-          args.output.name,
-          {
-            generatedAt: new Date().toISOString(),
-            source: args.setups.map((s) => s.name).join("+"),
-            folderPrefix: "(custom)",
-            mode: "custom",
-            categories: [],
-            matchCount: (customScript.match(/jmapquery text:/g) ?? []).length,
-            ...zero,
-            script: customScript,
-          },
+          ...blocks.map((b) => b.text),
+        ].join("\n");
+        handles.push(
+          await context.writeResource(
+            "sieve",
+            args.output.name,
+            sieveRecord(customScript),
+          ),
         );
-        handles.push(outHandle);
+        // One resource per box we fill: only the text to paste into that box.
+        // Written even when empty, so a stale copy never stays behind.
+        const boxNames: string[] = [];
+        for (const box of [boxFor("spam allowlist"), boxFor("rules")]) {
+          const b = box.box;
+          const inBox = blocks.filter((x) => boxFor(x.title).box === b);
+          const name = `${args.output.name}-box${b}`;
+          handles.push(
+            await context.writeResource("sieve", name, {
+              ...sieveRecord(inBox.map((x) => x.text).join("\n")),
+              box: b,
+              where: box.where,
+            }),
+          );
+          boxNames.push(name);
+        }
         summary.push({
           output: args.output.name,
+          boxes: boxNames,
           allowlistBlocks: allowBlocks.length,
           ruleBlocks: ruleBlocks.length,
         });

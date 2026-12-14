@@ -1234,11 +1234,52 @@ export function generatedBlocks(script: string): Map<string, string> {
 }
 
 /**
+ * An editable box on Fastmail's "Edit custom Sieve code" page. The page shows
+ * Fastmail's own sections as fixed text, with three boxes you can type in.
+ * `before` is the first line of the fixed section that follows the box; the
+ * last box runs to the end of the script.
+ */
+export interface SieveBox {
+  box: 1 | 2 | 3;
+  where: string;
+  before: string | null;
+}
+
+export const SIEVE_BOXES: readonly SieveBox[] = [
+  {
+    box: 1,
+    where:
+      "box 1: after the require line, above `### Sieve generated for save-on-SMTP identities`",
+    before: "### Sieve generated for save-on-SMTP identities",
+  },
+  {
+    box: 2,
+    where:
+      "box 2: after `### Address rules`, above `### Calculate rule actions`",
+    before: "### Calculate rule actions",
+  },
+  {
+    box: 3,
+    where: "box 3: at the end, after the backwards-compatibility `stop` test",
+    before: null,
+  },
+];
+
+/**
+ * The box a generated block goes in, by its title: the spam allowlist must
+ * set `spam` before Fastmail's spam protection reads it, so it goes in box 1;
+ * the rules go in box 2, after the blocked senders and spam protection.
+ */
+export function boxFor(title: string): SieveBox {
+  return SIEVE_BOXES[/allowlist/i.test(title) ? 0 : 1];
+}
+
+/**
  * Put freshly generated blocks into a full script: each block replaces the
  * block with the same title. A block the full script does not have yet goes
- * where its paste hint says: a title with "allowlist" before
- * `# START STATIC CODE`, any other after `# END STATIC CODE`; without those
- * markers, the call fails rather than guess.
+ * at the end of its box (see `boxFor`), just above the fixed section that
+ * follows the box; without that section's line, the call fails rather than
+ * guess.
  */
 export function spliceGenerated(full: string, generated: string): {
   script: string;
@@ -1257,24 +1298,33 @@ export function spliceGenerated(full: string, generated: string): {
   });
   for (const [t, b] of fresh) {
     if (replaced.includes(t)) continue;
-    const before = /allowlist/i.test(t);
-    const marker = before ? "# START STATIC CODE" : "# END STATIC CODE";
-    const at = script.indexOf(marker);
-    if (at < 0) {
-      throw new Error(
-        `the full script has no "${t}" block and no "${marker}" line to place it by`,
-      );
-    }
+    const { before } = boxFor(t);
     const block = b.endsWith("\n") ? b : b + "\n";
-    if (before) script = script.slice(0, at) + block + "\n" + script.slice(at);
-    else {
-      const eol = script.indexOf("\n", at);
-      const pos = eol < 0 ? script.length : eol + 1;
-      script = script.slice(0, pos) + "\n" + block + script.slice(pos);
+    if (before === null) {
+      script = script + (script.endsWith("\n") ? "" : "\n") + "\n" + block;
+    } else {
+      const at = lineStart(script, before);
+      if (at < 0) {
+        throw new Error(
+          `the full script has no "${t}" block and no "${before}" line to place it by`,
+        );
+      }
+      script = script.slice(0, at) + block + "\n" + script.slice(at);
     }
     inserted.push(t);
   }
   return { script, replaced, inserted };
+}
+
+/** Where a line that starts with `text` begins, or -1. */
+function lineStart(script: string, text: string): number {
+  let from = 0;
+  while (true) {
+    const at = script.indexOf(text, from);
+    if (at < 0) return -1;
+    if (at === 0 || script[at - 1] === "\n") return at;
+    from = at + 1;
+  }
 }
 
 /**

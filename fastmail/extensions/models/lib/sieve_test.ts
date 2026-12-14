@@ -5,6 +5,7 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1";
 import {
+  boxFor,
   decodeHeaderValue,
   generatedBlocks,
   parseAddresses,
@@ -321,10 +322,16 @@ if mystery "b" { fileinto "Never"; }`,
 
 // ------------------------------------------- a Fastmail-shaped full script
 
+// Fastmail's fixed sections, in page order; its three editable boxes are empty
+// here: after the require line, after Address rules, and at the end.
 const STATIC =
   `require ["fileinto", "variables", "imap4flags", "relational", "comparator-i;ascii-numeric", "copy", "mailbox", "mailboxid", "special-use", "vnd.cyrus.jmapquery"];
 
-# START STATIC CODE
+### Sieve generated for save-on-SMTP identities {{{
+# You do not have any identities with special filing.
+### }}}
+
+### Sieve generated for spam protection {{{
 if not anyof(
   string :is "\${spam}" "N",
   header :matches "X-Spam-Known-Sender" "yes*"
@@ -333,15 +340,29 @@ if not anyof(
     set "spam" "Y";
   }
 }
+### }}}
+
+### Address rules {{{
+# You have no address rules
+### }}}
+
+### Calculate rule actions {{{
+### }}}
+
+### Execute rule actions {{{
 if string :is "\${spam}" "Y" {
-  fileinto "\\\\Junk";
+  fileinto :specialuse "\\\\Junk" "INBOX.Spam";
   stop;
 }
-# END STATIC CODE
+### }}}
+
+if string :is "\${stop}" "Y" {
+  # For backwards compatibility
+}
 `;
 
 const GENERATED = `### BEGIN @dmc/fastmail spam allowlist {{{
-#   >>> paste BEFORE # START STATIC CODE <<<
+#   >>> PASTE IN box 1 <<<
 
 if jmapquery text:
 {"from": "trusted.example"}
@@ -354,7 +375,7 @@ if jmapquery text:
 ### }}}
 
 ### BEGIN @dmc/fastmail rules {{{
-#   >>> paste AFTER # END STATIC CODE <<<
+#   >>> PASTE IN box 2 <<<
 
 # Newsletters/Example -> INBOX.Newsletters.Example
 if allof(
@@ -371,24 +392,61 @@ if allof(
 ### }}}
 `;
 
-Deno.test("spliceGenerated inserts missing blocks by the static-code markers", () => {
+Deno.test("spliceGenerated inserts missing blocks at the end of their Fastmail box", () => {
   const { script, replaced, inserted } = spliceGenerated(STATIC, GENERATED);
   assertEquals(replaced, []);
   assertEquals(inserted, ["spam allowlist", "rules"]);
+  const at = (s: string) => script.indexOf(s);
+  // Box 1: after the require line, above the save-on-SMTP section.
+  assert(at("require [") < at("### BEGIN @dmc/fastmail spam allowlist"));
   assert(
-    script.indexOf("spam allowlist") < script.indexOf("# START STATIC CODE"),
+    at("### }}}\n\n### Sieve generated for save-on-SMTP identities") >
+      at("### END @dmc/fastmail spam allowlist"),
   );
-  assert(
-    script.indexOf("### BEGIN @dmc/fastmail rules") >
-      script.indexOf("# END STATIC CODE"),
-  );
+  // Box 2: after Address rules, above Calculate rule actions.
+  assert(at("### Address rules") < at("### BEGIN @dmc/fastmail rules"));
+  assert(at("### END @dmc/fastmail rules") < at("### Calculate rule actions"));
   const ast = parseSieve(script);
   assertEquals(boxes(script, news), ["INBOX.Newsletters.Example"]);
   // High spam score goes to Junk, unless the allowlist rescues the sender.
   const spammy = msg({ From: "x@spam.example", "X-Spam-score": "9.0" });
-  assertEquals(runSieve(ast, spammy).files.map((f) => f.mailbox), ["\\Junk"]);
+  assertEquals(runSieve(ast, spammy).files.map((f) => f.mailbox), [
+    "INBOX.Spam",
+  ]);
   const trusted = msg({ From: "a@trusted.example", "X-Spam-score": "9.0" });
   assertEquals(runSieve(ast, trusted).files.map((f) => f.mailbox), ["INBOX"]);
+});
+
+Deno.test("box 2 rules file before Fastmail files spam", () => {
+  // Spam protection only sets ${spam}; Junk filing comes in Execute rule
+  // actions, after box 2. A rule that files and stops wins over the score.
+  const { script } = spliceGenerated(STATIC, GENERATED);
+  const spammyNews = msg({
+    From: "Example News <news@example.com>",
+    "List-Id": "Example News <news.example.com>",
+    "X-Spam-score": "9.0",
+  });
+  assertEquals(boxes(script, spammyNews), ["INBOX.Newsletters.Example"]);
+});
+
+Deno.test("spliceGenerated places a block by the sections around its box", () => {
+  assertEquals(boxFor("spam allowlist").box, 1);
+  assertEquals(boxFor("rules").box, 2);
+  // A "### Calculate rule actions" that is not at the start of a line is not
+  // the section line.
+  const quoted = STATIC.replace(
+    "### Calculate rule actions {{{",
+    "# see ### Calculate rule actions\n### Calculate rule actions {{{",
+  );
+  const { script } = spliceGenerated(quoted, GENERATED);
+  assert(
+    script.indexOf("### END @dmc/fastmail rules") <
+      script.indexOf("\n### Calculate rule actions"),
+  );
+  assert(
+    script.indexOf("# see ### Calculate") <
+      script.indexOf("### BEGIN @dmc/fastmail rules"),
+  );
 });
 
 Deno.test("spliceGenerated replaces existing blocks in place", () => {
@@ -404,11 +462,11 @@ Deno.test("spliceGenerated replaces existing blocks in place", () => {
   assertEquals(generatedBlocks(script).size, 2);
 });
 
-Deno.test("spliceGenerated refuses to guess without markers", () => {
+Deno.test("spliceGenerated refuses to guess without Fastmail's sections", () => {
   assertThrows(
     () => spliceGenerated("keep;\n", GENERATED),
     Error,
-    "START STATIC CODE",
+    "### Sieve generated for save-on-SMTP identities",
   );
 });
 

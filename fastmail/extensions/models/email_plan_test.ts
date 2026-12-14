@@ -122,7 +122,7 @@ async function withFetch<T>(
 }
 
 const GENERATED = `### BEGIN @dmc/fastmail spam allowlist {{{
-#   >>> paste BEFORE # START STATIC CODE <<<
+#   >>> PASTE IN box 1 <<<
 if jmapquery text:
 {"from": "trusted.example"}
 .
@@ -133,7 +133,7 @@ if jmapquery text:
 ### }}}
 
 ### BEGIN @dmc/fastmail rules {{{
-#   >>> paste AFTER # END STATIC CODE <<<
+#   >>> PASTE IN box 2 <<<
 
 # Newsletters/Example -> INBOX.Newsletters.Example
 if allof(
@@ -171,23 +171,41 @@ if jmapquery text:
 ### }}}
 `;
 
+// Fastmail's fixed sections in page order, with its three editable boxes empty.
 const BASE =
-  `require ["fileinto", "variables", "relational", "comparator-i;ascii-numeric", "vnd.cyrus.jmapquery"];
+  `require ["fileinto", "variables", "relational", "comparator-i;ascii-numeric", "special-use", "vnd.cyrus.jmapquery"];
 
-# START STATIC CODE
+### Sieve generated for save-on-SMTP identities {{{
+# You do not have any identities with special filing.
+### }}}
+
+### Sieve generated for spam protection {{{
 if not string :is "\${spam}" "N" {
   if header :comparator "i;ascii-numeric" :value "ge" "X-Spam-score" "5" {
     set "spam" "Y";
   }
 }
-if string :is "\${spam}" "Y" {
-  fileinto "\\\\Junk";
-  stop;
-}
-# END STATIC CODE
+### }}}
 
+### Address rules {{{
+# You have no address rules
+### }}}
+
+### Calculate rule actions {{{
 if jmapquery "{\\"someInThreadHaveKeyword\\":\\"$followed\\"}" {
   addflag "$followed";
+}
+### }}}
+
+### Execute rule actions {{{
+if string :is "\${spam}" "Y" {
+  fileinto :specialuse "\\\\Junk" "INBOX.Spam";
+  stop;
+}
+### }}}
+
+if string :is "\${stop}" "Y" {
+  # For backwards compatibility
 }
 `;
 
@@ -277,16 +295,16 @@ Deno.test("email_plan with baseScript runs the full script, spam filing included
   assertEquals(s.sha256.length, 64);
   assertEquals(moves.get("m-spam")?.category, "Spam");
   assertEquals(moves.get("m-spam")?.mailboxId, "mb-junk");
-  // The allowlist sets spam N before the static code, so it stays.
+  // The allowlist in box 1 sets spam N before spam protection, so it stays.
   assertEquals(moves.has("m-trusted"), false);
   assertEquals(moves.get("m-news")?.category, "Newsletters/Example");
-  // The thread test after the rules is an approximation, counted for the two
-  // messages that reach it (the others stopped in the static code or a rule).
+  // The thread test after the rules is an approximation, counted for the three
+  // messages that reach it (the others stopped in a box 2 rule).
   assertEquals(
     data.approximations,
     {
       "jmapquery someInThreadHaveKeyword: thread keywords not fetched; false":
-        2,
+        3,
     },
   );
 });
@@ -336,7 +354,11 @@ Deno.test("email_plan rejects a base script with a syntax error", async () => {
         model.methods.email_plan.execute(
           model.methods.email_plan.arguments.parse({
             mailboxRole: "inbox",
-            baseScript: "# START STATIC CODE\nif true {\n# END STATIC CODE\n",
+            // An unclosed block in Fastmail's own sections.
+            baseScript: BASE.replace(
+              "### Address rules {{{",
+              "if true {\n### Address rules {{{",
+            ),
           }),
           ctx,
         )),
@@ -351,4 +373,40 @@ Deno.test("email_plan still accepts the shared config's setups and scopes", () =
     scopes: [{ name: "inbox-scan" }],
   });
   assertEquals(parsed.sieveSource, "custom");
+});
+
+Deno.test("sieve_generate writes one resource per Fastmail box", async () => {
+  const { ctx, written } = context(null);
+  const args = model.methods.sieve_generate.arguments.parse({
+    setups: [{
+      name: "direct",
+      dialect: "fastmail",
+      action: "rules",
+      rules: [{
+        match: "list",
+        pattern: "news.example.com",
+        category: "Newsletters/Example",
+      }],
+    }],
+  });
+  await withFetch(
+    fakeFetch(),
+    () => model.methods.sieve_generate.execute(args, ctx),
+  );
+  const byName = new Map(
+    written.filter((w) => w.spec === "sieve").map((w) => [w.name, w.data]),
+  );
+  const custom = byName.get("custom")!.script as string;
+  assert(custom.includes("PASTE IN box 2: after `### Address rules`"));
+  // No allowlist setup: box 1 is written empty, so an old copy never lingers.
+  assertEquals(byName.get("custom-box1")!.script, "");
+  assertEquals(byName.get("custom-box1")!.box, 1);
+  const box2 = byName.get("custom-box2")!;
+  assertEquals(box2.box, 2);
+  assert(String(box2.where).includes("above `### Calculate rule actions`"));
+  const text = box2.script as string;
+  assert(text.startsWith("### BEGIN @dmc/fastmail rules {{{"));
+  assert(text.includes('"listId": "news.example.com"'));
+  assert(text.trimEnd().endsWith("### }}}"));
+  assertEquals(byName.has("custom-box3"), false);
 });
