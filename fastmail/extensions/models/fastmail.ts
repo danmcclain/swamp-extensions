@@ -740,6 +740,221 @@ function emitRule(spec: RuleSpec): string {
   }\n}\n`;
 }
 
+/** A rule's label with its name in front, when it has one. One line. */
+function namedLabel(name: string | undefined, label: string): string {
+  const text = name ? `${name} — ${label}` : label;
+  return text.replace(/[\r\n]+/g, " ");
+}
+
+/** Whether a rule stops later rules: the same default as `emitRule`. */
+function ruleStops(
+  spec: Pick<RuleSpec, "stop" | "markSpam" | "category">,
+): boolean {
+  return spec.stop ?? (spec.markSpam === true || spec.category !== undefined);
+}
+
+/** A Sieve quoted string (RFC 5228 2.4.2: only `\` and `"` are escaped). */
+function sieveString(s: string): string {
+  return `"${s.replace(/[\\"]/g, "\\$&")}"`;
+}
+
+/** A Sieve string list, or one string when there is only one. */
+function sieveList(items: string[]): string {
+  return items.length === 1
+    ? sieveString(items[0])
+    : `[${items.map(sieveString).join(", ")}]`;
+}
+
+/**
+ * The headers a match field reads in standard Sieve. They are the same
+ * headers as the jmapquery fields (`to` = to/cc/bcc/deliveredTo).
+ */
+const STANDARD_HEADERS: Record<Exclude<MatchField, "header">, string[]> = {
+  from: ["from"],
+  to: ["to", "cc", "bcc", "delivered-to"],
+  list: ["list-id"],
+  with: ["from", "to", "cc", "bcc", "delivered-to"],
+  subject: ["subject"],
+};
+
+/**
+ * One standard Sieve test for a match field. `header :contains` matches the
+ * decoded header text (name and address), like a jmapquery text condition;
+ * `|`-separated values become a string list, which Sieve ORs.
+ */
+function standardTest(
+  field: MatchField,
+  pattern: string,
+  header?: string,
+): string {
+  if (field === "header" && !header) {
+    throw new Error("`match: header` needs `header:` (the header name)");
+  }
+  const names = field === "header"
+    ? [header!.toLowerCase()]
+    : STANDARD_HEADERS[field];
+  const values = pattern.split("|").filter(Boolean);
+  if (!values.length) throw new Error(`a \`${field}\` rule has no pattern`);
+  return `header :contains ${sieveList(names)} ${sieveList(values)}`;
+}
+
+/**
+ * A direct rule in standard RFC 5228 Sieve, for the `simple` dialect: the same
+ * conditions and effects as `emitRule`, without Fastmail's jmapquery, mailbox
+ * ids or `${stop}` variable. A folder is its category path (`A/B`); spam goes
+ * to the `\Junk` special-use folder.
+ */
+function emitStandardRule(
+  spec: RuleSpec,
+): { requires: string[]; text: string } {
+  const requires: string[] = [];
+  const tests = spec.all && spec.all.length
+    ? spec.all.map((c) => standardTest(c.match, c.pattern, c.header))
+    : [standardTest(spec.match ?? "from", spec.pattern ?? "", spec.header)];
+  const effects: string[] = [];
+  if (spec.markRead) {
+    requires.push("imap4flags");
+    effects.push(`  addflag "\\\\Seen";`);
+  }
+  if (spec.flag) {
+    requires.push("imap4flags");
+    effects.push(`  addflag ${sieveString(spec.flag)};`);
+  }
+  if (spec.redirectTo) {
+    requires.push("copy");
+    effects.push(`  redirect :copy ${sieveString(spec.redirectTo)};`);
+  }
+  if (spec.markSpam) {
+    requires.push("fileinto", "special-use");
+    effects.push(`  fileinto :specialuse "\\\\Junk" "Junk";`);
+  } else if (spec.category) {
+    requires.push("fileinto", "mailbox");
+    let copy = "";
+    if (spec.skipInbox === false) {
+      requires.push("copy");
+      copy = " :copy";
+    }
+    effects.push(`  fileinto${copy} :create ${sieveString(spec.category)};`);
+  }
+  if (ruleStops(spec)) effects.push(`  stop;`);
+  const test = tests.length === 1
+    ? tests[0]
+    : `allof(\n  ${tests.join(",\n  ")}\n)`;
+  return {
+    requires,
+    text: `# ${spec.label}\nif ${test} {\n${effects.join("\n")}\n}\n`,
+  };
+}
+
+/** One entry of the rules list: a rule as the generated sieve runs it. */
+type ListedRule = z.infer<typeof ListedRuleSchema>;
+
+/** The rules-list entry for a direct rule (`action: rules`). */
+function listedDirect(
+  setup: string,
+  index: number,
+  r: z.infer<typeof RuleSchema>,
+  label: string,
+): ListedRule {
+  const spec: RuleSpec = {
+    label,
+    match: r.match,
+    pattern: r.pattern,
+    header: r.header,
+    all: r.all,
+  };
+  const conditions = r.all && r.all.length ? r.all.map((c) => ({ ...c })) : [{
+    match: r.match ?? "from",
+    pattern: r.pattern ?? "",
+    ...(r.header ? { header: r.header } : {}),
+  }];
+  const stops = ruleStops(r);
+  const kind = r.markSpam
+    ? "spam" as const
+    : r.category
+    ? "folder" as const
+    : stops
+    ? "keep" as const
+    : "other" as const;
+  return {
+    setup,
+    index,
+    name: r.name ?? null,
+    label,
+    kind: "rule",
+    conditions,
+    filter: jmapQueryObj(spec),
+    effect: {
+      kind,
+      folder: kind === "folder" ? r.category! : null,
+      keepInbox: kind === "folder" && r.skipInbox === false,
+    },
+    markRead: r.markRead === true,
+    flag: r.flag ?? null,
+    redirectTo: r.redirectTo ?? null,
+    stops,
+  };
+}
+
+/** A rules-list entry for a generated `from` rule (scan, exclude, allowlist). */
+function listedFrom(
+  setup: string,
+  kind: "scan" | "exclude" | "allow",
+  label: string,
+  name: string | null,
+  tokens: string[],
+  effect: ListedRule["effect"],
+  stops: boolean,
+  markRead = false,
+): ListedRule {
+  const pattern = tokens.join("|");
+  return {
+    setup,
+    index: null,
+    name,
+    label,
+    kind,
+    conditions: [{ match: "from", pattern }],
+    filter: orFor("from", pattern),
+    effect,
+    markRead,
+    flag: null,
+    redirectTo: null,
+    stops,
+  };
+}
+
+/** The names of the scan-driven rules that file into a category. */
+function scanNames(
+  rules: Array<{ name?: string; category?: string; pattern?: string }>,
+  category: string,
+): string | null {
+  const names = rules.filter((r) =>
+    r.name && r.pattern && r.category === category
+  ).map((r) => r.name!);
+  return names.length ? names.join(", ") : null;
+}
+
+/** Rule names must be unique across all setups: they identify a rule. */
+function checkRuleNames(
+  setups: Array<{ name: string; rules: Array<{ name?: string }> }>,
+): void {
+  const seen = new Map<string, string>();
+  const dups: string[] = [];
+  for (const s of setups) {
+    s.rules.forEach((r, i) => {
+      if (!r.name) return;
+      const where = `${s.name} #${i + 1}`;
+      const first = seen.get(r.name);
+      if (first) dups.push(`"${r.name}" (${first} and ${where})`);
+      else seen.set(r.name, where);
+    });
+  }
+  if (dups.length) {
+    throw new Error(`Rule names must be unique: ${dups.join("; ")}`);
+  }
+}
+
 /** Wrap emitted rule blocks in a labeled @dmc/fastmail marker section. */
 function markedBlock(title: string, pasteHint: string, body: string): string {
   return [
@@ -1134,9 +1349,18 @@ const SendersArgsSchema = z.object({
 
 const MatchSchema = z.enum(["from", "to", "list", "with", "subject", "header"]);
 
+const DialectSchema = z.enum(["simple", "fastmail"]);
+
 const RuleSchema = z.object({
   // Scan-driven categorization: {category, pattern} with no `match`.
   // Direct rule: set `match` (+ effects); `pattern` is the literal jmapquery value.
+  name: z.string().trim().min(1).regex(
+    /^[^\r\n]+$/,
+    "a rule name must be one line",
+  ).optional().describe(
+    "A name for the rule, unique across all setups. It labels the rule in the generated " +
+      "sieve (the comment above it), in the plan report and in the rules list.",
+  ),
   category: z.string().optional().describe("Folder path, e.g. 'Sports/Chess'."),
   pattern: z.string().optional().describe(
     "Scan-driven: regex vs 'email name'. Direct: literal jmapquery value (| = OR).",
@@ -1189,8 +1413,9 @@ const SetupSchema = z.object({
     "Category for leftover bulk senders (e.g. 'Newsletters'); null to skip.",
   ),
   bulkThreshold: z.number().min(0).max(1).default(0.5),
-  dialect: z.enum(["simple", "fastmail"]).default("simple").describe(
-    "'simple' = address :contains + fileinto; 'fastmail' = jmapquery + :mailboxid + skipinbox/read vars.",
+  dialect: DialectSchema.default("simple").describe(
+    "Used only when the method's own `dialect` is not set. 'simple' = standard RFC 5228 Sieve " +
+      "(header tests + fileinto); 'fastmail' = jmapquery + :mailboxid, in Fastmail's boxes.",
   ),
   action: z.enum(["file", "allowlist", "rules"]).default("file").describe(
     "fastmail: 'file' = scan-driven categorization; 'allowlist' = force not-spam; 'rules' = direct match→effect rules (scan-independent).",
@@ -1211,14 +1436,66 @@ const SetupSchema = z.object({
 
 const SieveArgsSchema = z.object({
   setups: z.array(SetupSchema).min(1),
+  dialect: DialectSchema.optional().describe(
+    "The build target for every setup: 'fastmail' (jmapquery, Fastmail's boxes) or 'simple' " +
+      "(standard RFC 5228 Sieve, for any Sieve server). Set, it overrides each setup's own " +
+      "`dialect`; not set, each setup's `dialect` is used.",
+  ),
   output: z.object({
     name: z.string().default("custom").describe(
       "Resource name for the assembled custom sieve.",
     ),
   }).default({ name: "custom" }).describe(
     "Assembles all fastmail setups into one custom-sieve resource, plus one resource per " +
-      "Fastmail box (<name>-box1, <name>-box2) holding only the text to paste there.",
+      "Fastmail box (<name>-box1, <name>-box2) holding only the text to paste there. All " +
+      "simple setups go into one standard script, <name>-simple. The rules list (a `rules` " +
+      "resource) gets this name too.",
   ),
+});
+
+/**
+ * One rule as the generated sieve runs it, in a neutral form. Written by
+ * sieve_generate (the `rules` resource) so that other tools can see every
+ * rule, the scan-driven ones too, without parsing a sieve or the config.
+ */
+const ListedRuleSchema = z.object({
+  setup: z.string(),
+  // Position in the setup's `rules` (from 1); null for a generated rule.
+  index: z.number().nullable(),
+  name: z.string().nullable(),
+  // The comment above the rule in the sieve.
+  label: z.string(),
+  // rule = a direct rule; scan = a file setup's per-category sender rule;
+  // exclude = a file setup's keep rule before the bulk rule; bulk = the bulk
+  // rule (List-Unsubscribe or List-Id present); allow = a spam allowlist.
+  kind: z.enum(["rule", "scan", "exclude", "bulk", "allow"]),
+  // All must match (AND); a pattern's `|` values are OR. Empty for bulk.
+  conditions: z.array(z.object({
+    match: MatchSchema,
+    pattern: z.string(),
+    header: z.string().optional(),
+  })),
+  // The same conditions as a JMAP Email/query FilterCondition.
+  filter: z.unknown(),
+  effect: z.object({
+    kind: z.enum(["folder", "spam", "keep", "other", "notSpam"]),
+    // Category path (`A/B`), for kind folder.
+    folder: z.string().nullable(),
+    // Folder kind: label and keep in the Inbox (skipInbox: false).
+    keepInbox: z.boolean(),
+  }),
+  markRead: z.boolean(),
+  flag: z.string().nullable(),
+  redirectTo: z.string().nullable(),
+  // Later rules do not run for a message this rule catches.
+  stops: z.boolean(),
+});
+
+const RulesResourceSchema = z.object({
+  generatedAt: z.string(),
+  source: z.string(),
+  // In the order the sieve runs them: setups in config order.
+  rules: z.array(ListedRuleSchema),
 });
 
 const PlanArgsSchema = z.object({
@@ -1409,6 +1686,13 @@ export const model = {
       description:
         "Generated Fastmail Sieve script (and metadata) organizing senders into folders",
       schema: SieveResourceSchema,
+      lifetime: "30d" as const,
+      garbageCollection: 10,
+    },
+    rules: {
+      description:
+        "Every rule the generated sieve runs, in order and in a neutral form (conditions, JMAP filter, effect), scan-driven rules included",
+      schema: RulesResourceSchema,
       lifetime: "30d" as const,
       garbageCollection: 10,
     },
@@ -1641,10 +1925,19 @@ export const model = {
       execute: async (args: z.infer<typeof SieveArgsSchema>, context: Ctx) => {
         const handles: { name: string }[] = [];
         const summary: Array<Record<string, unknown>> = [];
+        checkRuleNames(args.setups);
+        // The build target: the method's dialect, else each setup's own.
+        const dialectOf = (s: { dialect: "simple" | "fastmail" }) =>
+          args.dialect ?? s.dialect;
+        // Every rule, in the order the sieve runs them (the `rules` resource).
+        const listed: ListedRule[] = [];
+        // The simple setups, assembled into one standard script.
+        const simpleRequires: string[] = [];
+        const simpleBodies: string[] = [];
 
         // Resolve the folder tree once if any setup uses the fastmail dialect.
         let pathIndex = new Map<string, string>();
-        if (args.setups.some((s) => s.dialect === "fastmail")) {
+        if (args.setups.some((s) => dialectOf(s) === "fastmail")) {
           const apiToken = resolveReadToken(context.globalArgs);
           const sessionUrl = context.globalArgs.sessionUrl ??
             DEFAULT_SESSION_URL;
@@ -1689,27 +1982,86 @@ export const model = {
             overrides: setup.overrides,
             bulkFallback: setup.bulkFallback,
             bulkThreshold: setup.bulkThreshold,
-            dialect: setup.dialect,
+            dialect: dialectOf(setup),
             action: setup.action,
             rootPrefix: setup.rootPrefix,
             separator: setup.separator,
             skipInbox: setup.skipInbox,
             markRead: setup.markRead,
           };
+          const dialect = dialectOf(setup);
+
+          // Direct rules (scan-independent), in standard Sieve.
+          if (dialect === "simple" && setup.action === "rules") {
+            const requires: string[] = [];
+            const blocks = setup.rules.map((r, i) => {
+              const label = namedLabel(
+                r.name,
+                r.category
+                  ? `${r.category}`
+                  : `${r.match ?? "from"}: ${(r.pattern ?? "").slice(0, 50)}`,
+              );
+              listed.push(listedDirect(setup.name, i + 1, r, label));
+              const e = emitStandardRule({
+                label,
+                match: r.match,
+                pattern: r.pattern,
+                header: r.header,
+                all: r.all,
+                category: r.category,
+                markRead: r.markRead,
+                markSpam: r.markSpam,
+                flag: r.flag,
+                redirectTo: r.redirectTo,
+                skipInbox: r.skipInbox,
+                stop: r.stop,
+              });
+              requires.push(...e.requires);
+              return e.text;
+            });
+            simpleRequires.push(...requires);
+            simpleBodies.push(blocks.join("\n"));
+            const handle = await context.writeResource("sieve", setup.name, {
+              generatedAt: new Date().toISOString(),
+              source: "(direct rules)",
+              folderPrefix: "",
+              mode: "rules",
+              categories: [],
+              matchCount: blocks.length,
+              ...zero,
+              script: renderScript(
+                requires,
+                `# Direct rules: ${setup.name}`,
+                blocks.join("\n"),
+              ),
+            });
+            handles.push(handle);
+            summary.push({
+              setup: setup.name,
+              dialect: "simple",
+              action: "rules",
+              rules: blocks.length,
+            });
+            continue;
+          }
 
           // Direct rules (scan-independent) — the migrated Fastmail UI rules.
-          if (setup.dialect === "fastmail" && setup.action === "rules") {
-            const blocks = setup.rules.map((r) => {
+          if (dialect === "fastmail" && setup.action === "rules") {
+            const blocks = setup.rules.map((r, i) => {
               let sievePath: string | undefined;
               let mailboxId: string | null | undefined;
               if (r.category) {
                 ({ sievePath, mailboxId } = resolvePath(r.category, cfg));
               }
-              const label = r.category
-                ? `${r.category} -> ${sievePath}${
-                  mailboxId ? ` (${mailboxId})` : " (NEW)"
-                }`
-                : `${r.match ?? "from"}: ${(r.pattern ?? "").slice(0, 50)}`;
+              const label = namedLabel(
+                r.name,
+                r.category
+                  ? `${r.category} -> ${sievePath}${
+                    mailboxId ? ` (${mailboxId})` : " (NEW)"
+                  }`
+                  : `${r.match ?? "from"}: ${(r.pattern ?? "").slice(0, 50)}`,
+              );
+              listed.push(listedDirect(setup.name, i + 1, r, label));
               return emitRule({
                 label,
                 match: r.match,
@@ -1747,6 +2099,22 @@ export const model = {
             continue;
           }
 
+          // A spam allowlist sets Fastmail's `spam` variable, which standard
+          // Sieve does not have: it has no simple form.
+          if (dialect === "simple" && setup.action === "allowlist") {
+            context.logger?.info(
+              "Skipped allowlist setup {name}: it needs the fastmail dialect",
+              { name: setup.name },
+            );
+            summary.push({
+              setup: setup.name,
+              dialect: "simple",
+              action: "allowlist",
+              skipped: "a spam allowlist needs the fastmail dialect",
+            });
+            continue;
+          }
+
           // The rest need a senders scan.
           const data = await context.readResource?.(setup.source);
           if (!data) {
@@ -1757,8 +2125,24 @@ export const model = {
           const senders = (data.senders as Sender[] | undefined) ?? [];
           const cat = categorize(senders, cfg);
 
-          if (setup.dialect === "simple") {
+          if (dialect === "simple") {
             const e = emitBody(cat.byCategory, cfg);
+            simpleRequires.push(...e.requires);
+            simpleBodies.push(e.body);
+            for (const c of e.categories) {
+              const folder = `${cfg.folderPrefix}/${c}`;
+              listed.push(listedFrom(
+                setup.name,
+                "scan",
+                c,
+                scanNames(setup.rules, c),
+                [...cat.byCategory.get(c)!].sort(),
+                cfg.mode === "move"
+                  ? { kind: "folder", folder, keepInbox: false }
+                  : { kind: "other", folder: null, keepInbox: false },
+                cfg.mode === "move",
+              ));
+            }
             const handle = await context.writeResource("sieve", setup.name, {
               generatedAt: new Date().toISOString(),
               source: setup.source,
@@ -1783,7 +2167,22 @@ export const model = {
 
           if (setup.action === "allowlist") {
             const e = emitAllowlist(cat.byCategory, setup.name);
-            if (e.allow.trim()) allowBlocks.push(e.allow);
+            if (e.allow.trim()) {
+              allowBlocks.push(e.allow);
+              const tokens = new Set<string>();
+              for (const set of cat.byCategory.values()) {
+                for (const t of set) tokens.add(t);
+              }
+              listed.push(listedFrom(
+                setup.name,
+                "allow",
+                `Spam allowlist: ${setup.name}`,
+                null,
+                [...tokens].sort(),
+                { kind: "notSpam", folder: null, keepInbox: false },
+                false,
+              ));
+            }
             const handle = await context.writeResource("sieve", setup.name, {
               generatedAt: new Date().toISOString(),
               source: setup.source,
@@ -1816,10 +2215,23 @@ export const model = {
             const tokens = [...cat.byCategory.get(c)!].sort();
             const { sievePath, mailboxId } = resolvePath(c, cfg);
             mailboxId ? resolvedFolders++ : newFolders++;
+            const name = scanNames(setup.rules, c);
+            const label = namedLabel(
+              name ?? undefined,
+              `${c} -> ${sievePath}${mailboxId ? ` (${mailboxId})` : " (NEW)"}`,
+            );
+            listed.push(listedFrom(
+              setup.name,
+              "scan",
+              label,
+              name,
+              tokens,
+              { kind: "folder", folder: c, keepInbox: !cfg.skipInbox },
+              true,
+              cfg.markRead,
+            ));
             return emitRule({
-              label: `${c} -> ${sievePath}${
-                mailboxId ? ` (${mailboxId})` : " (NEW)"
-              }`,
+              label,
               match: "from",
               pattern: tokens.join("|"),
               category: c,
@@ -1837,6 +2249,15 @@ export const model = {
               const excl = cfg.exclude.map((d) => d.toLowerCase()).sort().join(
                 "|",
               );
+              listed.push(listedFrom(
+                setup.name,
+                "exclude",
+                "keep-in-inbox (excluded) before bulk fallback",
+                null,
+                excl.split("|"),
+                { kind: "keep", folder: null, keepInbox: false },
+                true,
+              ));
               blocks.push(
                 `# keep-in-inbox (excluded) before bulk fallback\n` +
                   `if allof(\n  not string :is "\${stop}" "Y",\n  jmapquery text:\n${
@@ -1847,10 +2268,35 @@ export const model = {
             const fileLine = mailboxId
               ? ` :mailboxid "${mailboxId}"`
               : " :create";
-            blocks.push(
-              `# ${cfg.bulkFallback} (bulk fallback, List-Unsubscribe/List-Id) -> ${sievePath}${
+            const bulkLabel =
+              `${cfg.bulkFallback} (bulk fallback, List-Unsubscribe/List-Id) -> ${sievePath}${
                 mailboxId ? ` (${mailboxId})` : " (NEW)"
-              }\n` +
+              }`;
+            listed.push({
+              setup: setup.name,
+              index: null,
+              name: null,
+              label: bulkLabel,
+              kind: "bulk",
+              conditions: [],
+              filter: {
+                conditions: [{ header: ["List-Unsubscribe"] }, {
+                  header: ["List-Id"],
+                }],
+                operator: "OR",
+              },
+              effect: {
+                kind: "folder",
+                folder: cfg.bulkFallback,
+                keepInbox: false,
+              },
+              markRead: false,
+              flag: null,
+              redirectTo: null,
+              stops: true,
+            });
+            blocks.push(
+              `# ${bulkLabel}\n` +
                 `if allof(\n  not string :is "\${stop}" "Y",\n  anyof(exists "list-unsubscribe", exists "list-id")\n) {\n  fileinto${fileLine} "${sievePath}";\n  stop;\n}\n`,
             );
           }
@@ -1949,8 +2395,41 @@ export const model = {
           );
           boxNames.push(name);
         }
+        // The simple setups as one standard Sieve script, in config order.
+        // Written even when empty, so a stale copy never stays behind.
+        const simpleName = `${args.output.name}-simple`;
+        const simpleScript = simpleBodies.length
+          ? renderScript(
+            simpleRequires,
+            [
+              "# @dmc/fastmail standard Sieve (RFC 5228) — for any Sieve server.",
+              `# Setups: ${
+                args.setups.filter((s) => dialectOf(s) === "simple").map((s) =>
+                  s.name
+                ).join(", ")
+              }`,
+            ].join("\n"),
+            simpleBodies.filter((b) => b.trim()).join("\n"),
+          )
+          : "";
+        handles.push(
+          await context.writeResource("sieve", simpleName, {
+            ...sieveRecord(simpleScript),
+            matchCount: (simpleScript.match(/^if /gm) ?? []).length,
+          }),
+        );
+        // Every rule, in sieve order, for tools that check mail against them.
+        handles.push(
+          await context.writeResource("rules", args.output.name, {
+            generatedAt,
+            source,
+            rules: listed,
+          }),
+        );
         summary.push({
           output: args.output.name,
+          simple: simpleName,
+          rulesListed: listed.length,
           boxes: boxNames,
           allowlistBlocks: allowBlocks.length,
           ruleBlocks: ruleBlocks.length,

@@ -24,6 +24,17 @@ On main as version 2026.12.11.1, not published yet:
   `baseScript` at the end of its box. The `# START STATIC CODE` markers are no
   longer used, because Fastmail's script does not have them.
 - File setups compile only scan-driven rules
+- Rules can have a `name`, unique across setups. It labels the rule in the
+  generated sieve, so the plan report's `matchedBy` shows it.
+- sieve_generate has a `dialect` argument: the build target for every setup. Not
+  set, each setup's own `dialect` is used, as before.
+- The `simple` dialect builds direct rules (`action: rules`) as standard RFC
+  5228 Sieve, and all simple setups go in one script, `<output.name>-simple`. A
+  spam allowlist has no standard form: the simple dialect skips it (before, it
+  was built as a file setup).
+- sieve_generate writes a `rules` resource: every rule the sieve runs, in order,
+  with neutral conditions, a JMAP filter and the effect.
+- The plan report footer no longer tells you to approve a workflow step.
 
 ## 2026.09.15.1 (2026-09-15)
 

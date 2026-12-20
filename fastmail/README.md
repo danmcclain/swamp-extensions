@@ -68,6 +68,55 @@ swamp data query 'behavior("my-fastmail") && name == "custom-box2"' \
   --select content.script | pbcopy
 ```
 
+## Rule names, dialects and the rules list
+
+**Rule names.** A rule can have a `name`, which must be unique across all setups
+and on one line:
+
+```yaml
+- name: Example news
+  match: list
+  pattern: news.example.com
+  category: Newsletters/Example
+```
+
+The name goes in front of the comment above the rule in the generated sieve
+(`# Example news — Newsletters/Example -> …`). `email_plan` reads that comment,
+so the plan report shows the name in `matchedBy`. A rule with no name keeps the
+old label. A name on a scan-driven rule (`category` and `pattern`) labels the
+category's sender rule.
+
+**Dialect.** `sieve_generate` has a `dialect` argument, which is the build
+target for every setup:
+
+| Dialect    | Output                                                                                                                                             |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fastmail` | `jmapquery` tests, `:mailboxid` folders and the `${stop}` variable, in the Fastmail boxes (`custom`, `custom-box1`, `custom-box2`)                 |
+| `simple`   | Standard RFC 5228 Sieve for any Sieve server: `header :contains` tests, `fileinto :create "A/B"`, `stop`. All simple setups go in `custom-simple`. |
+
+When `dialect` is not set, each setup's own `dialect` is used, as before. Direct
+rules (`action: rules`) build in both dialects. In standard Sieve, `from`, `to`,
+`with`, `list` and `subject` read the same headers as the `jmapquery` fields
+(`to` is To, Cc, Bcc and Delivered-To; `list` is List-Id), and `markSpam` files
+into the `\Junk` special-use folder. A spam allowlist sets Fastmail's `spam`
+variable, so it has no standard form: the simple dialect skips it and says so in
+the method's summary.
+
+**Rules list.** `sieve_generate` also writes a `rules` resource, named
+`output.name`. It lists every rule that the generated sieve runs, in the same
+order: direct rules, each file setup's per-category sender rules, its exclude
+rule and its bulk rule, and the allowlists. Each entry has the setup, the
+position and name of the rule, its conditions in a neutral form, the same
+conditions as a JMAP `Email/query` filter, its effect (`folder`, `spam`, `keep`,
+`other` or `notSpam`) and whether it stops later rules. It does not depend on
+the dialect. A tool can use it to check mail against every rule, without parsing
+a sieve or the config:
+
+```bash
+swamp data query 'behavior("my-fastmail") && name == "custom" && specName == "rules"' \
+  --select content.rules
+```
+
 ## Planning with the real script
 
 `email_plan` does not guess from the rules config. It runs a Sieve interpreter
