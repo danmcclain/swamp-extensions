@@ -1228,7 +1228,7 @@ const PlanArgsSchema = z.object({
   baseScript: z.string().optional().describe(
     "Your full Fastmail sieve script, as exported (Settings → Filters → Edit custom Sieve code). " +
       "The generated blocks replace the @dmc/fastmail blocks in it, so the plan runs the script " +
-      "Fastmail will run, static code included. Pass it as --input baseScript=@<file> with " +
+      "Fastmail will run, with Fastmail's own sections (spam filing, UI rules) included. Pass it as --input baseScript=@<file> with " +
       "--literal-inputs. Not stored; the plan records its hash. Without it, only the generated " +
       "blocks run.",
   ),
@@ -1962,7 +1962,7 @@ export const model = {
 
     email_plan: {
       description:
-        "Plan applying the sieve to existing mail by running the real sieve script on each message: the generated blocks from sieve_generate, put into your full Fastmail script when baseScript is given (static code, spam filing and UI rules included). Produces a message-id → destination mapping for manual review (executed later by email_move), with the interpreter's unsupported commands and approximations. Read-only — moves nothing.",
+        "Plan applying the sieve to existing mail by running the real sieve script on each message: the generated blocks from sieve_generate, put into your full Fastmail script when baseScript is given (Fastmail's own sections, spam filing and UI rules included). Produces a message-id → destination mapping for manual review (executed later by email_move), with the interpreter's unsupported commands and approximations. Read-only — moves nothing.",
       arguments: PlanArgsSchema,
       execute: async (args: z.infer<typeof PlanArgsSchema>, context: Ctx) => {
         const apiToken = resolveReadToken(context.globalArgs);
@@ -1999,7 +1999,7 @@ export const model = {
           insertedBlocks = s.inserted;
         } else {
           context.logger?.info(
-            "No baseScript: running the generated blocks alone (no Fastmail static code, spam filing or UI rules)",
+            "No baseScript: running the generated blocks alone (no Fastmail sections: no spam filing or UI rules)",
           );
         }
         const script = parseSieve(scriptText);

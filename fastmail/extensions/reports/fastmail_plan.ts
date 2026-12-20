@@ -56,7 +56,7 @@ function sieveSection(d: PlanData): string[] {
     ? `your full Fastmail script with the generated blocks put in (replaced: ${
       s.replacedBlocks.join(", ") || "none"
     }; inserted: ${s.insertedBlocks.join(", ") || "none"})`
-    : "the generated blocks alone — no Fastmail static code, spam filing or UI rules (pass baseScript for the full script)";
+    : "the generated blocks alone — no Fastmail sections, so no spam filing or UI rules (pass baseScript for the full script)";
   const alsoCount =
     (d.moves ?? []).filter((m) => (m.alsoMailboxes ?? []).length)
       .length;
@@ -194,8 +194,9 @@ export const report = {
       "",
       sampleBlocks || "_none_",
       "",
-      "> Nothing has moved. Approve the workflow step (and provide a write-scoped",
-      "> token) before `email_move` relocates anything.",
+      "> Nothing has moved. This is a plan only. `email_move` moves these",
+      "> messages only when you run it with a write-scoped token (in a workflow,",
+      "> usually after you approve a review step).",
     ].join("\n");
 
     return {
