@@ -3937,12 +3937,15 @@ export function helperProject(
   return dockerProjectName(composePath);
 }
 
-/** One container of a docker project, as safeUpdate reads it: its image ref and id, state and health. */
+/** One container of a docker project, as safeUpdate reads it: its image ref and id, state and
+ *  health. `healthError` is set only when the health could not be read (health "unknown"): it
+ *  holds the cause, for the run log. */
 export interface DockerContainer {
   ref: string;
   imageId: string;
   status: string;
   health: string;
+  healthError?: string;
 }
 
 /**
@@ -3959,15 +3962,41 @@ export const INSPECT_FORMAT =
  *  Health.Status, or "none" without a healthcheck), or the one-word health of a helper
  *  installed before 2026.11.27.1. Unreadable JSON is "unknown" (never healthy). */
 export function inspectHealth(field: string): string {
+  return readInspectHealth(field).health;
+}
+
+/** inspectHealth, with the cause when the State JSON could not be read: the parse error and
+ *  the start of the field, so a run log shows why a container's health is "unknown". */
+export function readInspectHealth(
+  field: string,
+): { health: string; error?: string } {
   const f = field.trim();
-  if (!f.startsWith("{")) return f;
+  if (!f.startsWith("{")) return { health: f };
   try {
     const state = JSON.parse(f) as { Health?: { Status?: unknown } | null };
     const s = state?.Health?.Status;
-    return typeof s === "string" && s ? s : "none";
-  } catch {
-    return "unknown";
+    return { health: typeof s === "string" && s ? s : "none" };
+  } catch (e) {
+    const cause = e instanceof Error ? e.message : String(e);
+    const head = f.length > 200 ? `${f.slice(0, 200)}…` : f;
+    return {
+      health: "unknown",
+      error: `unreadable State JSON (${cause}): ${head}`,
+    };
   }
+}
+
+/** A container row from its parsed fields; healthError only when the health is unreadable. */
+function inspectRow(
+  ref: string,
+  imageId: string,
+  status: string,
+  field: string,
+): DockerContainer {
+  const h = readInspectHealth(field);
+  const row: DockerContainer = { ref, imageId, status, health: h.health };
+  if (h.error) row.healthError = h.error;
+  return row;
 }
 
 /**
@@ -3981,14 +4010,7 @@ export function parseInspectRows(out: string): DockerContainer[] {
     const m = raw.trim().match(
       /^[0-9a-f]{12,64}\|([^|]*)\|([^|]*)\|([^|]*)\|(.*)$/,
     );
-    if (m) {
-      rows.push({
-        ref: m[1],
-        imageId: m[2],
-        status: m[3],
-        health: inspectHealth(m[4]),
-      });
-    }
+    if (m) rows.push(inspectRow(m[1], m[2], m[3], m[4]));
   }
   return rows;
 }
@@ -5629,12 +5651,7 @@ export const model = {
             );
             const [ref = "", imageId = "", status = "", ...state] = r.out
               .trim().split("|");
-            rows.push({
-              ref,
-              imageId,
-              status,
-              health: inspectHealth(state.join("|")),
-            });
+            rows.push(inspectRow(ref, imageId, status, state.join("|")));
           }
           return rows;
         };
@@ -5645,6 +5662,8 @@ export const model = {
           }
           return map;
         };
+        // Containers whose unreadable health was already logged, so a poll loop logs each once.
+        const unreadableLogged = new Set<string>();
         // health: true=healthy, false=failed, null=not yet
         const health = async (): Promise<boolean | null> => {
           if (dcfg.healthUrl) {
@@ -5668,6 +5687,19 @@ export const model = {
           const rows = await containers();
           if (rows.length === 0) return false;
           for (const r of rows) {
+            // A health that cannot be read is never healthy: fail closed, and say why.
+            if (r.healthError !== undefined || r.health === "unknown") {
+              const key = r.ref || r.imageId;
+              if (!unreadableLogged.has(key)) {
+                unreadableLogged.add(key);
+                log(
+                  `health of ${r.ref || "a container"} is unreadable: ${
+                    r.healthError ?? "unknown"
+                  }`,
+                );
+              }
+              return false;
+            }
             if (r.status === "exited" || r.status === "dead") return false;
             if (r.health === "unhealthy") return false;
             if (r.status !== "running" || r.health === "starting") return null;

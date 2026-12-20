@@ -11221,6 +11221,51 @@ Deno.test("parseInspectRows: a State JSON last field, with | inside it, gives on
   assertEquals(fleet.parseInspectRows("abc123def456|nginx:1|sha256:aa|running|none\n")[0].health, "none");
 });
 
+Deno.test("readInspectHealth: unreadable State JSON gives unknown with its cause; a readable one has none", () => {
+  const bad = fleet.readInspectHealth('{"Status":"running","Health":');
+  assertEquals(bad.health, "unknown");
+  assertStringIncludes(bad.error ?? "", "unreadable State JSON");
+  assertStringIncludes(bad.error ?? "", '{"Status":"running"');
+  assert((fleet.readInspectHealth("{" + "x".repeat(500)).error ?? "").length < 300);
+  assertEquals(fleet.readInspectHealth('{"Status":"running"}'), { health: "none" });
+  assertEquals(fleet.readInspectHealth("healthy"), { health: "healthy" });
+  // A parsed row carries the cause; a readable row has no healthError key.
+  const [row] = fleet.parseInspectRows("abc123def456|nginx:1|sha256:aa|running|{oops\n");
+  assertEquals(row.health, "unknown");
+  assertStringIncludes(row.healthError ?? "", "unreadable State JSON");
+  assertEquals("healthError" in fleet.parseInspectRows("abc123def456|nginx:1|sha256:aa|running|none\n")[0], false);
+});
+
+Deno.test("safeUpdate: a running container with unreadable health is never healthy, and the cause is logged once", async () => {
+  const id1 = "1".repeat(64);
+  const id2 = "2".repeat(64);
+  await withFake({
+    FAKE_SWAMP_PS: execOut("abc123\n"),
+    FAKE_SWAMP_INSPECT_1: execOut(`abc123def456|nginx:1|sha256:${id1}|running|{not json\n`),
+    FAKE_SWAMP_INSPECT_2: execOut(`abc123def456|nginx:1|sha256:${id2}|running|{not json\n`),
+    FAKE_SWAMP_EXEC: execOut(""),
+  }, async () => {
+    const t = mkCtx({
+      sshModel: "ssh",
+      machines: [{ host: "dock1", docker: { composePath: "/srv/app", service: "web" } }],
+    });
+    await model.methods.safeUpdate.execute(
+      model.methods.safeUpdate.arguments.parse({
+        host: "dock1",
+        healthTimeoutSec: 1,
+        pollIntervalSec: 0,
+      }),
+      t.ctx,
+    );
+    const update = t.one("update");
+    assertEquals(update.healthyAfter, false);
+    assertEquals(update.outcome, "rolled-back");
+    const logs = String(update.logs);
+    assertStringIncludes(logs, "health of nginx:1 is unreadable: unreadable State JSON");
+    assertEquals(logs.split("is unreadable").length - 1, 1);
+  });
+});
+
 Deno.test("docker inspect: neither the helper nor the root path uses {{if .State.Health}}", async () => {
   const helper = await Deno.readTextFile(new URL("./lib/docker_helper.ts", import.meta.url));
   const fleetSrc = await Deno.readTextFile(new URL("./patch_fleet.ts", import.meta.url));
