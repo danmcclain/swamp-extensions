@@ -1114,6 +1114,10 @@ machines:
         waitSec: 1800        # wait up to 30 min for running jobs to end
 ```
 
+`ci-guard` here is a definition of `@dmc/forgejo/ci-guard`, a guard for Forgejo
+Actions: busy while jobs run on a runner pool, and `drain` and `resume` through an
+ssh behavior you name. Its README shows the definition.
+
 ### Plug-in privileges (`privileges`)
 
 The patch login is not root. A plugged model that needs root for a command
