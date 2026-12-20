@@ -9,8 +9,11 @@ import {
   busyGate,
   type BusyGuardRef,
   type BusyOptions,
+  DRAIN_CALLS,
+  GUARD_CALL_BUDGET,
   type GuardRun,
   MAX_BUSY_ROUNDS,
+  maxBusyRounds,
   pollIntervalSec,
   withBusyGuards,
 } from "./busy_guard.ts";
@@ -349,4 +352,53 @@ Deno.test("withBusyGuards: a guard without drain is never drained or resumed", a
     () => Promise.resolve(1),
   );
   assertEquals(s.calls.map((c) => c.split(" {")[0]), ["ci busy"]);
+});
+
+Deno.test("maxBusyRounds: the rounds share the call budget among the guards, after drain and resume", () => {
+  assertEquals(maxBusyRounds([]), MAX_BUSY_ROUNDS);
+  assertEquals(maxBusyRounds([ci]), GUARD_CALL_BUDGET);
+  assertEquals(maxBusyRounds([ciDrain]), GUARD_CALL_BUDGET - DRAIN_CALLS);
+  assertEquals(
+    maxBusyRounds([ci, { model: "backup", drain: false }]),
+    Math.floor(GUARD_CALL_BUDGET / 2),
+  );
+  // Never less than one round, however many guards.
+  const many = Array.from(
+    { length: 50 },
+    (_, i) => ({ model: `g${i}`, drain: true }),
+  );
+  assertEquals(maxBusyRounds(many), 1);
+  // The interval stretches to the lower limit.
+  assertEquals(
+    pollIntervalSec(
+      opts({ busyWaitSec: 3600, busyPollSec: 30 }),
+      maxBusyRounds([ci, ciDrain]),
+    ),
+    Math.ceil(3600 / maxBusyRounds([ci, ciDrain])),
+  );
+});
+
+Deno.test("busyGate: two busy guards, one draining, stay within the call budget over a long wait", async () => {
+  const guards: BusyGuardRef[] = [ciDrain, { model: "backup", drain: false }];
+  const s = stub({ "ci busy": [busyJobs], "backup busy": [busyJobs] });
+  const c = clock();
+  const g = await withBusyGuards(
+    guards,
+    "h",
+    opts({ busyWaitSec: 100_000, busyPollSec: 5 }),
+    s.run,
+    noop,
+    (gate) => Promise.resolve(gate),
+    (gate) => Promise.resolve(gate),
+    c.timing,
+  );
+  assertEquals(g.proceed, false);
+  assertEquals(g.rounds, maxBusyRounds(guards));
+  // Each drain and resume is one call here and one nested call in the guard.
+  const drains = s.calls.filter((l) => / (drain|resume) /.test(l)).length;
+  const asked = s.calls.length - drains;
+  assert(
+    asked + drains * 2 <= GUARD_CALL_BUDGET,
+    `${asked} + 2 × ${drains} calls`,
+  );
 });

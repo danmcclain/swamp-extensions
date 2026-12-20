@@ -61,9 +61,28 @@ export const REAL_TIMING: GuardTiming = {
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
 
-/** The most `busy` rounds one method may ask: swamp caps runModel at 100 calls per
- *  top-level run, and the method itself needs the rest. */
-export const MAX_BUSY_ROUNDS = 40;
+/** The most runModel calls the busy guards of one method may use. swamp allows 100
+ *  runModel calls per top-level run, nested calls included, and every command the
+ *  method itself runs on the machine (and its rollback) is one of them: the guards
+ *  must leave the rest to it. */
+export const GUARD_CALL_BUDGET = 40;
+
+/** The calls one draining guard costs outside the busy rounds: drain and resume, each
+ *  one call plus the one nested call a guard makes to reach its system (ci-guard runs
+ *  an ssh behavior). */
+export const DRAIN_CALLS = 4;
+
+/** The most `busy` rounds for one method with a single guard that does not drain. */
+export const MAX_BUSY_ROUNDS = GUARD_CALL_BUDGET;
+
+/** The most `busy` rounds these guards may take: every round asks each guard once, so
+ *  the rounds share what drain and resume leave of GUARD_CALL_BUDGET. At least 1. */
+export function maxBusyRounds(guards: BusyGuardRef[]): number {
+  if (!guards.length) return MAX_BUSY_ROUNDS;
+  const drains = guards.filter((g) => g.drain).length;
+  const left = GUARD_CALL_BUDGET - DRAIN_CALLS * drains;
+  return Math.max(1, Math.floor(left / guards.length));
+}
 
 export interface BusyOptions {
   ignoreBusy: boolean;
@@ -72,9 +91,12 @@ export interface BusyOptions {
 }
 
 /** The seconds between two rounds: busyPollSec, made longer when the wait would
- *  otherwise need more than MAX_BUSY_ROUNDS rounds. */
-export function pollIntervalSec(o: BusyOptions): number {
-  return Math.max(o.busyPollSec, Math.ceil(o.busyWaitSec / MAX_BUSY_ROUNDS));
+ *  otherwise need more than `rounds` rounds (MAX_BUSY_ROUNDS when not given). */
+export function pollIntervalSec(
+  o: BusyOptions,
+  rounds: number = MAX_BUSY_ROUNDS,
+): number {
+  return Math.max(o.busyPollSec, Math.ceil(o.busyWaitSec / rounds));
 }
 
 function shortError(e: string): string {
@@ -197,7 +219,8 @@ export async function busyGate(
     drained.push(g);
     say(`drained "${g.model}": no new work starts`);
   }
-  const interval = pollIntervalSec(o);
+  const limit = maxBusyRounds(guards);
+  const interval = pollIntervalSec(o, limit);
   const deadline = timing.now() + o.busyWaitSec * 1000;
   let rounds = 0;
   let busy: GuardAnswer[] = [];
@@ -217,7 +240,7 @@ export async function busyGate(
       return { proceed: true, busy: [], drained, rounds, logs };
     }
     const left = deadline - timing.now();
-    if (left <= 0 || rounds >= MAX_BUSY_ROUNDS) break;
+    if (left <= 0 || rounds >= limit) break;
     say(
       `busy: ${
         busy.map(describeBusy).join("; ")

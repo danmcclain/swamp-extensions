@@ -1083,8 +1083,13 @@ The flow, per method run:
 3. `busy` on every guard. While one says busy, ask again every `busyPollSec`
    (default 30 s, min 5) until the wait has passed: the longest of the run's
    `busyWaitSec` (default 0 = ask once) and the guards' `waitSec` (default 0).
-   A long wait gets a longer interval, so it stays under 40 rounds (swamp caps a
-   run at 100 `runModel` calls). A drained guard is asked with `drained: true`.
+   A long wait gets a longer interval, so the guards stay within 40 `runModel`
+   calls: swamp allows a run 100, nested calls included, and the method needs
+   the rest for its own commands and its rollback. Each round asks every guard,
+   and a draining guard costs 4 calls for drain and resume (with the nested call
+   to its own system), so the rounds are `(40 − 4 × draining guards) ÷ guards`,
+   at least 1: 40 for one guard, 36 for one draining guard, 18 for a draining
+   and a plain guard. A drained guard is asked with `drained: true`.
    A drain can take effect after `drain` returns, so give a draining guard a
    `waitSec` long enough for that and for the work it waits for: then a
    scheduled run needs no argument.
