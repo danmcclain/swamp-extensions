@@ -1,13 +1,16 @@
 # @dmc/forgejo
 
 Forgejo work for [swamp](https://github.com/swamp-club/swamp), over the Forgejo
-API, in two types:
+API, in three types:
 
 - `@dmc/forgejo/admin`: site-administrator work (accounts, repositories, tokens,
   keys, branch protection, merge styles);
 - `@dmc/forgejo/repo`: the work of a normal account on a repository: open a pull
   request, read its state and checks, start a Forgejo Actions workflow and wait
-  until a run ends. See [`@dmc/forgejo/repo`](#dmcforgejorepo).
+  until a run ends. See [`@dmc/forgejo/repo`](#dmcforgejorepo);
+- `@dmc/forgejo/ci-guard`: a busy guard for `@dmc/patch` that holds updates and
+  reboots while CI jobs run, and drains a runner pool. See
+  [`@dmc/forgejo/ci-guard`](#dmcforgejoci-guard).
 
 The type `@dmc/forgejo/admin` makes a limited service account, gives it a
 repository, and makes an access token for it. It was written for accounts that
@@ -274,6 +277,61 @@ for `pullRequestStatus` and `waitRun`). `ensureUserToken` of
 `@dmc/forgejo/admin` can make it for a normal account with exactly these scopes
 and store it in the vault.
 
+## `@dmc/forgejo/ci-guard`
+
+A busy guard for
+[`@dmc/patch`](https://github.com/danmcclain/swamp-extensions/tree/main/patch)
+(its README, "Busy guards"). It says busy while Forgejo Actions jobs run on a
+runner pool, so an update or a reboot of a machine that CI needs (the Forgejo
+server, the hypervisor of the runners) waits for them. With `drain` it stops the
+pool from starting jobs; new jobs wait in Forgejo's queue and run after
+`resume`.
+
+| Method   | What it does                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `busy`   | Reads the token owner's waiting and running jobs with the pool's `labels` (default `bootc`, `bootc-root`; `GET /user/actions/runners/jobs`). Busy while one runs. With `drained: true` (set by `@dmc/patch` after a drain) it also reads the owner's runners (`GET /user/actions/runners`) and is busy while a pool runner (`runnerPrefix` + digits, default `runner-`) is idle or offline, because it could still take a job. Read-only. |
+| `drain`  | Runs `exec` with the command `drain` on `drainModel` (an `@swamp/ssh` definition) on `drainHost`, both from the definition's global arguments (the call takes `host` only, as `@dmc/patch` makes it). Fails unless the output ends with `result: drained`. Does not use the Forgejo token.                                                                                                                                                |
+| `resume` | The same with `resume`; fails unless the output ends with `result: not-drained`. Safe when the pool is not drained.                                                                                                                                                                                                                                                                                                                       |
+
+`host` is the machine `@dmc/patch` is about to change. It names the data
+(`ci-busy-{host}`, `ci-drain-{host}`, `ci-resume-{host}`); the answer is the
+same for every host. Every failure throws, and `@dmc/patch` counts a failed
+guard as busy.
+
+The command behind `drainModel` is yours: it must stop and start the pool and
+print `result: drained` or `result: not-drained` last. A forced command in
+`authorized_keys` that accepts only `drain`, `resume` and `status` keeps that
+login from doing anything else.
+
+```yaml
+# The guard's definition
+type: "@dmc/forgejo/ci-guard"
+name: ci-guard
+globalArguments:
+  apiUrl: https://forgejo.example.com
+  token: ${{ vault.get(ci, "forgejo-ci-guard-token") }}
+  drainModel: pool-drain # an @swamp/ssh definition
+  drainHost: pool-host # its host that runs the drain command
+  drainTimeoutSec: 60 # default
+```
+
+```yaml
+# The fleet's machine entries
+busyGuards:
+  - model: ci-guard
+    drain: true
+    waitSec: 1800
+```
+
+### Token of `@dmc/forgejo/ci-guard`
+
+`read:user` only, of the account that owns the pool's user-level runners (the
+`/user/actions/...` endpoints list the token owner's runners and jobs). The type
+makes GET calls only, so it accepts a site administrator's token; give it no
+other scope. `ensureUserToken` cannot make it when that account is a site
+administrator: make it in Forgejo (Settings, Applications) and store it in the
+vault that the guard's runs read.
+
 ## Facts from the Forgejo source
 
 From Forgejo v16.0.6 (tag `v16.0.6`, commit 1aa1394):
@@ -292,7 +350,7 @@ From Forgejo v16.0.6 (tag `v16.0.6`, commit 1aa1394):
 ## Development
 
 ```bash
-~/.swamp/deno/deno check extensions/models/forgejo_admin.ts extensions/models/forgejo_repo.ts
+~/.swamp/deno/deno check extensions/models/forgejo_admin.ts extensions/models/forgejo_repo.ts extensions/models/forgejo_ci_guard.ts
 ~/.swamp/deno/deno test -A extensions/models/
 ```
 

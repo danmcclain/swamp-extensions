@@ -1,0 +1,313 @@
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "jsr:@std/assert@1";
+import { createModelTestContext } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import {
+  drainState,
+  isPoolRunner,
+  model,
+  verdict,
+} from "./forgejo_ci_guard.ts";
+import type { Fetcher } from "./lib/forgejo.ts";
+
+const TOKEN = "c".repeat(40);
+const globalArgs = { apiUrl: "https://forgejo.test", token: TOKEN };
+
+type Route = (url: URL) => { status: number; body?: unknown; text?: string };
+
+/** A fake Forgejo for the guard's GET calls; it fails a test on any write. */
+function fakeForgejo(routes: Record<string, Route>) {
+  const calls: string[] = [];
+  const fetcher: Fetcher = (input, init) => {
+    const url = new URL(input);
+    assertEquals(url.origin, "https://forgejo.test");
+    assertEquals(init.method ?? "GET", "GET", "the guard only reads");
+    assertEquals(
+      (init.headers as Record<string, string>)["Authorization"],
+      `token ${TOKEN}`,
+    );
+    const path = url.pathname.replace(/^\/api\/v1/, "");
+    calls.push(path + url.search);
+    const r = routes[path];
+    if (!r) {
+      return Promise.resolve(new Response("{}", { status: 404 }));
+    }
+    const a = r(url);
+    return Promise.resolve(
+      new Response(
+        a.text ?? (a.body === undefined ? null : JSON.stringify(a.body)),
+        { status: a.status },
+      ),
+    );
+  };
+  return { fetcher, calls };
+}
+
+type Ctx = Parameters<typeof model.methods.busy.execute>[1];
+
+const drainGlobals = { drainModel: "pool-drain", drainHost: "pool-host" };
+
+function setup(
+  runModel?: Ctx["runModel"],
+  extra: Record<string, unknown> = drainGlobals,
+) {
+  const t = createModelTestContext({ globalArgs: { ...globalArgs, ...extra } });
+  const context = { ...(t.context as unknown as Ctx), runModel };
+  return { ...t, context };
+}
+
+const JOBS = "/user/actions/runners/jobs";
+const DRAIN = { host: "hv1" };
+const RUNNERS = "/user/actions/runners";
+
+// ---------------------------------------------------------------- verdict
+
+Deno.test("verdict: busy while a job runs; waiting jobs alone are free", () => {
+  const jobs = [
+    { id: 1, name: "build", status: "running" },
+    { id: 2, status: "waiting" },
+  ];
+  const v = verdict("hv1", jobs, null, "runner-");
+  assertEquals(v.busy, true);
+  assertEquals(v.reason, "1 Actions job(s) running");
+  assertEquals(v.items, ["job 1 build"]);
+  assertEquals(v.waiting, 1);
+  assertEquals(v.drained, false);
+  const w = verdict("hv1", [{ id: 2, status: "waiting" }], null, "runner-");
+  assertEquals(w.busy, false);
+  assertEquals(w.reason, "");
+});
+
+Deno.test("verdict: after a drain, an idle or offline pool runner is busy; active and other runners are not", () => {
+  const runners = [
+    { id: 1, name: "runner-9101", status: "active" },
+    { id: 2, name: "runner-9102", status: "idle" },
+    { id: 3, name: "runner-9103", status: "offline" },
+    { id: 4, name: "laptop", status: "idle" },
+    { id: 5, name: "runner-x", status: "idle" },
+  ];
+  const v = verdict("hv1", [], runners, "runner-");
+  assertEquals(v.busy, true);
+  assertEquals(v.undrainedRunners, 2);
+  assertEquals(v.items, [
+    "runner runner-9102 idle",
+    "runner runner-9103 offline",
+  ]);
+  assertStringIncludes(v.reason, "drain not complete: 2 pool runner(s)");
+  assertEquals(v.drained, true);
+  assertEquals(verdict("hv1", [], [], "runner-").busy, false);
+});
+
+Deno.test("isPoolRunner: the prefix then digits only", () => {
+  assert(isPoolRunner("runner-9101", "runner-"));
+  assert(!isPoolRunner("runner-", "runner-"));
+  assert(!isPoolRunner("runner-91a", "runner-"));
+  assert(!isPoolRunner("myrunner-1", "runner-"));
+  assert(isPoolRunner("ci7", "ci"));
+});
+
+Deno.test("drainState: reads only the last line", () => {
+  assertEquals(drainState("x\nresult: drained\n"), true);
+  assertEquals(drainState("result: not-drained"), false);
+  assertEquals(drainState("result: drained\nerror"), null);
+  assertEquals(drainState(""), null);
+});
+
+// ---------------------------------------------------------------- busy
+
+Deno.test("busy: reads the jobs with the labels, writes ci-busy-{host}, never reads runners undrained", async () => {
+  const fj = fakeForgejo({
+    [JOBS]: () => ({
+      status: 200,
+      body: [{ id: 9, name: "test", status: "running" }],
+    }),
+  });
+  const { context, getWrittenResources } = setup();
+  await model.methods.busy.execute(
+    { host: "hv1", _fetch: fj.fetcher } as never,
+    context,
+  );
+  assertEquals(fj.calls, [`${JOBS}?labels=bootc%2Cbootc-root`]);
+  const [r] = getWrittenResources();
+  assertEquals(r.specName, "ciBusy");
+  assertEquals(r.name, "ci-busy-hv1");
+  assertEquals((r.data as { busy: boolean }).busy, true);
+});
+
+Deno.test("busy: a null job list is free", async () => {
+  const fj = fakeForgejo({ [JOBS]: () => ({ status: 200, text: "null" }) });
+  const { context, getWrittenResources } = setup();
+  await model.methods.busy.execute(
+    { host: "forgejo", _fetch: fj.fetcher } as never,
+    context,
+  );
+  assertEquals(
+    (getWrittenResources()[0].data as { busy: boolean }).busy,
+    false,
+  );
+});
+
+Deno.test("busy: drained reads every runner page", async () => {
+  const page1 = Array.from({ length: 50 }, (_, i) => ({
+    id: i,
+    name: `other-${i}`,
+    status: "idle",
+  }));
+  const fj = fakeForgejo({
+    [JOBS]: () => ({ status: 200, body: [] }),
+    [RUNNERS]: (u) => ({
+      status: 200,
+      body: u.searchParams.get("page") === "1"
+        ? page1
+        : [{ id: 99, name: "runner-9102", status: "idle" }],
+    }),
+  });
+  const { context, getWrittenResources } = setup();
+  await model.methods.busy.execute(
+    { host: "hv1", drained: true, _fetch: fj.fetcher } as never,
+    context,
+  );
+  assertEquals(fj.calls.filter((c) => c.startsWith(`${RUNNERS}?`)).length, 2);
+  const d = getWrittenResources()[0].data as { busy: boolean; items: string[] };
+  assertEquals(d.busy, true);
+  assertEquals(d.items, ["runner runner-9102 idle"]);
+});
+
+Deno.test("busy: an API error throws with the token removed, and writes nothing", async () => {
+  const fj = fakeForgejo({
+    [JOBS]: () => ({ status: 403, text: `token ${TOKEN} lacks read:user` }),
+  });
+  const { context, getWrittenResources } = setup();
+  const err = await assertRejects(() =>
+    model.methods.busy.execute(
+      { host: "hv1", _fetch: fj.fetcher } as never,
+      context,
+    )
+  );
+  assertStringIncludes((err as Error).message, "HTTP 403");
+  assert(!(err as Error).message.includes(TOKEN));
+  assertEquals(getWrittenResources().length, 0);
+});
+
+Deno.test("busy: an answer that is not a list throws", async () => {
+  const fj = fakeForgejo({ [JOBS]: () => ({ status: 200, body: { x: 1 } }) });
+  const { context } = setup();
+  await assertRejects(
+    () =>
+      model.methods.busy.execute(
+        { host: "hv1", _fetch: fj.fetcher } as never,
+        context,
+      ),
+    Error,
+    "not a list",
+  );
+});
+
+Deno.test("busy: a host that cannot name data is refused", () => {
+  const r = model.methods.busy.arguments.safeParse({ host: "a/b" });
+  assertEquals(r.success, false);
+});
+
+// ---------------------------------------------------------------- drain
+
+function execAnswer(stdout: string, ok = true) {
+  return () =>
+    Promise.resolve(
+      ok
+        ? {
+          ok: true,
+          resources: [{ attributes: { host: "pool-host", stdout } }],
+        }
+        : { ok: false, error: { message: "ssh: connection refused" } },
+    );
+}
+
+Deno.test("drain: runs exec drain on the drain model and records the state", async () => {
+  const seen: unknown[] = [];
+  const run: Ctx["runModel"] = (o) => {
+    seen.push(o);
+    return execAnswer("draining\nresult: drained\n")();
+  };
+  const { context, getWrittenResources } = setup(run);
+  await model.methods.drain.execute(DRAIN as never, context);
+  assertEquals(seen, [{
+    definition: "pool-drain",
+    method: "exec",
+    arguments: {
+      hosts: "pool-host",
+      command: "drain",
+      captureOutput: true,
+      timeoutSec: 60,
+    },
+  }]);
+  const [r] = getWrittenResources();
+  assertEquals(r.name, "ci-drain-hv1");
+  assertEquals((r.data as { drained: boolean }).drained, true);
+});
+
+Deno.test("resume: needs result: not-drained", async () => {
+  const { context, getWrittenResources } = setup(
+    execAnswer("result: not-drained"),
+  );
+  await model.methods.resume.execute(DRAIN as never, context);
+  assertEquals(getWrittenResources()[0].name, "ci-resume-hv1");
+  const bad = setup(execAnswer("result: drained"));
+  await assertRejects(
+    () => model.methods.resume.execute(DRAIN as never, bad.context),
+    Error,
+    "did not report not-drained",
+  );
+  assertEquals(bad.getWrittenResources().length, 0);
+});
+
+Deno.test("drain: a failed exec, or no runModel, throws", async () => {
+  const failed = setup(execAnswer("", false));
+  await assertRejects(
+    () => model.methods.drain.execute(DRAIN as never, failed.context),
+    Error,
+    "pool-drain exec drain failed: ssh: connection refused",
+  );
+  const none = setup(undefined);
+  await assertRejects(
+    () => model.methods.drain.execute(DRAIN as never, none.context),
+    Error,
+    "runModel is not available",
+  );
+});
+
+// ---------------------------------------------------------------- checks
+
+Deno.test("checks: valid-connection refuses http and a path", async () => {
+  const check = model.checks["valid-connection"].execute;
+  assertEquals((await check({ globalArgs })).pass, true);
+  const bad = await check({
+    globalArgs: { apiUrl: "http://forgejo.test/api/v1", token: TOKEN },
+  });
+  assertEquals(bad.pass, false);
+});
+
+Deno.test("drain: without drainModel and drainHost in the definition it throws before any call", async () => {
+  let called = false;
+  const { context } = setup(() => {
+    called = true;
+    return execAnswer("result: drained")();
+  }, {});
+  await assertRejects(
+    () => model.methods.drain.execute(DRAIN as never, context),
+    Error,
+    "set drainModel and drainHost",
+  );
+  assertEquals(called, false);
+});
+
+Deno.test("drain: the call takes only host, as @dmc/patch calls it", () => {
+  assertEquals(model.methods.drain.arguments.parse({ host: "hv1" }), {
+    host: "hv1",
+  });
+  assertEquals(model.methods.resume.arguments.parse({ host: "hv1" }), {
+    host: "hv1",
+  });
+});

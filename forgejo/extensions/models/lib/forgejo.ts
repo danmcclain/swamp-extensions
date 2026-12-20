@@ -34,6 +34,16 @@ export const ForgejoUserConnectionArgs = z.object({
   ).meta({ sensitive: true }),
 });
 
+/** Global arguments of `@dmc/forgejo/ci-guard`: the same fields, with a
+ *  read-only token of the account that owns the runners. The type only reads
+ *  Forgejo, so it accepts any account, a site administrator's too. */
+export const ForgejoReadConnectionArgs = z.object({
+  apiUrl: ForgejoConnectionArgs.shape.apiUrl,
+  token: z.string().describe(
+    "Forgejo access token of the account that owns the runner pool's user-level runners, with read:user only (the type makes GET calls only). Wire it from a vault.",
+  ).meta({ sensitive: true }),
+});
+
 /** Forgejo usernames this extension manages: lowercase letters and digits in
  *  groups joined by single hyphens, 2 to 39 characters. No `--`, so a data
  *  name `{owner}--{repo}` splits in one way only. */
