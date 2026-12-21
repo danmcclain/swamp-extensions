@@ -506,6 +506,10 @@ and dnf only.
   `Health.Status` from it (`none` without a healthcheck). A helper installed
   before this release still parses, but it fails on Docker 29 until you
   re-provision; `auditAccess` reports `managed-file-drift` for it until then.
+- **A container health that cannot be read now fails the health check.** Before,
+  a running container with an unreadable health counted as healthy. Now
+  `safeUpdate` logs `health of <container> is unreadable` and, when the health
+  stays unreadable until `healthTimeoutSec`, rolls the image back.
 
 ### Upgrading from 2026.11.11.2
 

@@ -3960,7 +3960,7 @@ export const INSPECT_FORMAT =
 
 /** The health of a container from the last inspect field: the State JSON (its
  *  Health.Status, or "none" without a healthcheck), or the one-word health of a helper
- *  installed before 2026.11.27.1. Unreadable JSON is "unknown" (never healthy). */
+ *  installed before 2026.12.20.1. Unreadable JSON is "unknown" (never healthy). */
 export function inspectHealth(field: string): string {
   return readInspectHealth(field).health;
 }
@@ -4751,7 +4751,7 @@ export function guardedExecute<
 /** @dmc/patch/fleet model. */
 export const model = {
   type: "@dmc/patch/fleet",
-  version: "2026.11.27.1",
+  version: "2026.12.20.1",
   upgrades: [
     {
       toVersion: "2026.10.01.1",
@@ -4824,7 +4824,7 @@ export const model = {
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
     {
-      toVersion: "2026.11.27.1",
+      toVersion: "2026.12.20.1",
       description:
         "Additive globalArguments change, no migration needed: machines take an optional " +
         "`busyGuards` list (default none), asked by safeOsUpdate, safeUpdate and reboot, " +
