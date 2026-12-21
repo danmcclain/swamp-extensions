@@ -27,14 +27,16 @@ Tokens are marked sensitive — supply them from a vault, e.g.
 
 ## Methods
 
-| Method           | What it does                                                                                                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `email_senders`  | Fan-out scan of **all** senders across one or more scopes, recording bulk-ness (List-Id / List-Unsubscribe) as a per-sender attribute rather than a filter.                                              |
-| `sieve_generate` | Config-driven fan-out that categorizes senders into (nested) folders and writes ready-to-paste Sieve scripts.                                                                                            |
-| `email_plan`     | Builds a message-id → destination plan (dry run) by **running the Sieve script** on each message — see [Planning with the real script](#planning-with-the-real-script).                                  |
-| `email_analyze`  | Read-only: analyzes a mailbox against the **current** rules and reports what would still be left in the inbox — the rule-candidate list that drives tuning. Moves nothing.                               |
-| `email_headers`  | Read-only diagnostic: dumps the raw headers of sample messages from a sender so you can find robust rule fields (e.g. `X-Business-Group` for receipts) instead of fuzzy subject matching. Moves nothing. |
-| `email_move`     | Applies the plan, moving messages into their target folders. Requires `writeToken` and `execute: true`.                                                                                                  |
+| Method            | What it does                                                                                                                                                                                             |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `email_senders`   | Fan-out scan of **all** senders across one or more scopes, recording bulk-ness (List-Id / List-Unsubscribe) as a per-sender attribute rather than a filter.                                              |
+| `sieve_generate`  | Config-driven fan-out that categorizes senders into (nested) folders and writes ready-to-paste Sieve scripts.                                                                                            |
+| `sieve_snapshot`  | Stores a pasted copy of your full Fastmail script as data; its versions are the script's history — see [Reconciling with your Fastmail script](#reconciling-with-your-fastmail-script).                  |
+| `sieve_reconcile` | Compares the latest snapshot with the build: our blocks, Fastmail UI rules against the config, code typed by hand, lost folder ids. Read-only.                                                           |
+| `email_plan`      | Builds a message-id → destination plan (dry run) by **running the Sieve script** on each message — see [Planning with the real script](#planning-with-the-real-script).                                  |
+| `email_analyze`   | Read-only: analyzes a mailbox against the **current** rules and reports what would still be left in the inbox — the rule-candidate list that drives tuning. Moves nothing.                               |
+| `email_headers`   | Read-only diagnostic: dumps the raw headers of sample messages from a sender so you can find robust rule fields (e.g. `X-Business-Group` for receipts) instead of fuzzy subject matching. Moves nothing. |
+| `email_move`      | Applies the plan, moving messages into their target folders. Requires `writeToken` and `execute: true`.                                                                                                  |
 
 Bulk detection uses the RFC 2369 / 8058 `List-*` headers, fetched via JMAP's
 `header:{name}` property syntax (RFC 8621 §4.1.1), so newsletters become one
@@ -185,9 +187,42 @@ Sieve generation, planning, and analysis, and mail can't move until you add a
 write-scoped token. A missing write token fails loudly up front in `email_move`
 rather than as an opaque JMAP 403 mid-batch.
 
+## Reconciling with your Fastmail script
+
+The rules config is the source of truth, but your Fastmail script also holds
+Fastmail's own sections and the rules you made in Fastmail's UI. To compare
+them, paste the full script (Settings → Filters & Rules → Edit custom Sieve
+code) into a file, then:
+
+```bash
+swamp model method run my-fastmail sieve_snapshot \
+  --input script=@fastmail.sieve --literal-inputs
+swamp model method run my-fastmail sieve_reconcile
+```
+
+`sieve_snapshot` checks that the script parses and has Fastmail's sections, and
+stores it as the `snapshot` resource `fastmail-script`. Each run is a new
+version, so the versions are the history of the script; nothing goes into a
+repository. `sieve_reconcile` reads the latest snapshot, the build (`custom` and
+`custom-rules`) and the account's folders, and writes the `reconcile` resource
+and the `@dmc/fastmail-reconcile` report:
+
+| Part of the script                           | What the result says                                                                                                                              |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Our blocks                                   | Same as the build, changed (rules added, removed, changed), not pasted, or no longer built                                                        |
+| UI rules (in "Calculate rule actions")       | Conditions in the config's form (or `null` if the config cannot write them), effect, and whether a config rule has the same conditions and effect |
+| Code typed by hand into a box                | Its box and lines: not managed                                                                                                                    |
+| Folder ids (`:mailboxid`, `mailboxidexists`) | Ids the account no longer has                                                                                                                     |
+
+A UI rule's effect comes from running its actions and then Fastmail's later
+sections in the Sieve interpreter, so no Fastmail variable name is assumed. To
+move a UI rule into the config, write it as a rule with its conditions and
+folder, build, paste, and delete it in Fastmail; the next reconcile shows it as
+in the config until you delete it.
+
 ## Reports
 
-All four are `scope: method` and render automatically after the run that
+All five are `scope: method` and render automatically after the run that
 produces their data:
 
 - **`@dmc/fastmail-audit`** — reads the `senders` artifacts from a run and
@@ -197,6 +232,9 @@ produces their data:
 - **`@dmc/fastmail-plan`** — renders the message-id → destination plan grouped
   by folder so you can review it before `email_move`, with the script that ran
   and the interpreter's unsupported items and approximations.
+- **`@dmc/fastmail-reconcile`** — renders a `sieve_reconcile` run: boxes to
+  paste again, UI rules not in the config, code typed by hand, and lost folder
+  ids.
 - **`@dmc/fastmail-analyze`** — reads the `analysis` artifact from an
   `email_analyze` run and splits what's left in the inbox into rule candidates
   vs. kept-by-design (exclude list / finance-protect / flag-only).

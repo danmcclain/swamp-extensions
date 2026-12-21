@@ -36,6 +36,11 @@ On main as version 2026.12.11.1, not published yet:
   the sieve runs, in order, with neutral conditions, a JMAP filter and the
   effect.
 - The plan report footer no longer tells you to approve a workflow step.
+- sieve_snapshot stores a pasted copy of your full Fastmail script as the
+  `snapshot` resource (each run a new version). sieve_reconcile compares it with
+  the build: our blocks, Fastmail UI rules against the config (with their
+  conditions and effect), code typed by hand, and lost folder ids. The new
+  `@dmc/fastmail-reconcile` report shows the result.
 
 ## 2026.09.15.1 (2026-09-15)
 
