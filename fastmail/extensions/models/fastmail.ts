@@ -7,6 +7,16 @@ import {
   runSieve,
   spliceGenerated,
 } from "./lib/sieve.ts";
+import {
+  clean as cleanScript,
+  compareBlocks,
+  coverage,
+  folderIds,
+  type ListedRef,
+  regions as scriptRegions,
+  uiRules,
+  unmanaged as unmanagedCode,
+} from "./lib/reconcile.ts";
 
 // ---------------------------------------------------------------------------
 // @dmc/fastmail — a Fastmail email-organization pipeline over JMAP:
@@ -1498,6 +1508,111 @@ const RulesResourceSchema = z.object({
   rules: z.array(ListedRuleSchema),
 });
 
+const SnapshotArgsSchema = z.object({
+  script: z.string().min(1).describe(
+    "Your full Fastmail Sieve script, as Settings → Filters & Rules → Edit custom Sieve code " +
+      "shows it. Pass it as --input script=@<file> with --literal-inputs.",
+  ),
+  name: z.string().default("fastmail-script").describe(
+    "Resource name for the snapshot. Each run writes a new version, so the versions are " +
+      "the history of the script.",
+  ),
+});
+
+const SnapshotResourceSchema = z.object({
+  takenAt: z.string(),
+  sha256: z.string(),
+  lines: z.number(),
+  // Fastmail's section titles, in order.
+  sections: z.array(z.string()),
+  // Our generated blocks found in the script, by title.
+  generatedBlocks: z.array(z.string()),
+  script: z.string(),
+});
+
+const ReconcileArgsSchema = z.object({
+  snapshot: z.string().default("fastmail-script").describe(
+    "Name of the snapshot that sieve_snapshot wrote.",
+  ),
+  sieveSource: z.string().default("custom").describe(
+    "Name of the sieve resource sieve_generate wrote (its output.name). Its rules list is " +
+      "<sieveSource>-rules.",
+  ),
+  name: z.string().default("reconcile").describe(
+    "Resource name for the result.",
+  ),
+});
+
+const ConditionSchema = z.object({
+  match: MatchSchema,
+  pattern: z.string(),
+  header: z.string().optional(),
+});
+
+const ReconcileResourceSchema = z.object({
+  reconciledAt: z.string(),
+  snapshot: z.object({
+    name: z.string(),
+    sha256: z.string(),
+    takenAt: z.string(),
+  }),
+  generatedAt: z.string().nullable(),
+  // Our blocks: the script's copy against a new build.
+  blocks: z.array(z.object({
+    title: z.string(),
+    status: z.enum(["same", "different", "missing", "extra"]),
+    added: z.array(z.string()),
+    removed: z.array(z.string()),
+    changed: z.array(z.string()),
+  })),
+  // Fastmail's UI rules, with what each does and whether the config has it.
+  uiRules: z.array(z.object({
+    label: z.string(),
+    line: z.number(),
+    filter: z.unknown(),
+    // The filter as rules-config conditions; null if the config cannot
+    // write it.
+    conditions: z.array(ConditionSchema).nullable(),
+    folder: z.string().nullable(),
+    effect: z.object({
+      folders: z.array(z.object({
+        sievePath: z.string(),
+        mailboxId: z.string().nullable(),
+        copy: z.boolean(),
+      })),
+      spam: z.boolean(),
+      keepInbox: z.boolean(),
+      discard: z.boolean(),
+      markRead: z.boolean(),
+      flags: z.array(z.string()),
+      redirects: z.array(z.string()),
+      stops: z.boolean(),
+      notes: z.array(z.string()),
+    }),
+    status: z.enum(["covered", "conflict", "notInConfig"]),
+    configRule: z.object({
+      setup: z.string(),
+      index: z.number().nullable(),
+      name: z.string().nullable(),
+      label: z.string(),
+    }).nullable(),
+  })),
+  // Code typed by hand into a box: not managed.
+  unmanaged: z.array(z.object({
+    box: z.number().nullable(),
+    startLine: z.number(),
+    endLine: z.number(),
+    text: z.string(),
+  })),
+  // Mailbox ids the script names that the account no longer has.
+  missingFolderIds: z.array(z.object({
+    id: z.string(),
+    sievePath: z.string().nullable(),
+    line: z.number(),
+  })),
+  notes: z.array(z.string()),
+});
+
 const PlanArgsSchema = z.object({
   sieveSource: z.string().default("custom").describe(
     "Name of the sieve resource sieve_generate wrote (its output.name); the plan runs its script.",
@@ -1693,6 +1808,20 @@ export const model = {
       description:
         "Every rule the generated sieve runs, in order and in a neutral form (conditions, JMAP filter, effect), scan-driven rules included",
       schema: RulesResourceSchema,
+      lifetime: "30d" as const,
+      garbageCollection: 10,
+    },
+    snapshot: {
+      description:
+        "A pasted copy of the full Fastmail Sieve script; its versions are the script's history",
+      schema: SnapshotResourceSchema,
+      lifetime: "infinite" as const,
+      garbageCollection: 20,
+    },
+    reconcile: {
+      description:
+        "The full Fastmail script against the config: our blocks, Fastmail's UI rules, code typed by hand, and folder ids the account no longer has",
+      schema: ReconcileResourceSchema,
       lifetime: "30d" as const,
       garbageCollection: 10,
     },
@@ -2436,6 +2565,138 @@ export const model = {
         });
 
         return { dataHandles: handles, setups: summary };
+      },
+    },
+
+    sieve_snapshot: {
+      description:
+        "Store a pasted copy of your full Fastmail Sieve script as data. Fastmail has no API for it, so you paste it; each run is a new version, so the versions show how the script changed. Checks that it parses and has Fastmail's sections. No Fastmail call.",
+      arguments: SnapshotArgsSchema,
+      execute: async (
+        args: z.infer<typeof SnapshotArgsSchema>,
+        context: Ctx,
+      ) => {
+        const script = cleanScript(args.script);
+        try {
+          parseSieve(script);
+        } catch (e) {
+          throw new Error(
+            `The script does not parse: ${
+              e instanceof Error ? e.message : String(e)
+            }`,
+          );
+        }
+        const parts = scriptRegions(script);
+        const sections = parts.filter((r) => r.kind === "fixed").map((r) =>
+          r.title
+        );
+        if (!sections.length) {
+          throw new Error(
+            "The script has no Fastmail sections (`### <title> {{{`): paste the whole script from Edit custom Sieve code.",
+          );
+        }
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(script),
+        );
+        const sha256 = [...new Uint8Array(digest)].map((b) =>
+          b.toString(16).padStart(2, "0")
+        ).join("");
+        const handle = await context.writeResource("snapshot", args.name, {
+          takenAt: new Date().toISOString(),
+          sha256,
+          lines: script.split("\n").length,
+          sections,
+          generatedBlocks: parts.filter((r) => r.kind === "generated").map((
+            r,
+          ) => r.title),
+          script,
+        });
+        return { dataHandles: [handle] };
+      },
+    },
+
+    sieve_reconcile: {
+      description:
+        "Compare the latest snapshot of your Fastmail script with what sieve_generate builds: our blocks (same, changed, not pasted), each Fastmail UI rule (in the config or not, with its conditions and effect, for import), code typed by hand into a box, and folder ids the account no longer has. Read-only.",
+      arguments: ReconcileArgsSchema,
+      execute: async (
+        args: z.infer<typeof ReconcileArgsSchema>,
+        context: Ctx,
+      ) => {
+        const snap = await context.readResource?.(args.snapshot);
+        if (!snap || typeof snap.script !== "string") {
+          throw new Error(
+            `No snapshot "${args.snapshot}": run sieve_snapshot with your full script first.`,
+          );
+        }
+        const script = snap.script;
+        const gen = await context.readResource?.(args.sieveSource);
+        if (!gen || typeof gen.script !== "string") {
+          throw new Error(
+            `No sieve resource "${args.sieveSource}": run sieve_generate (the build-sieves workflow) first.`,
+          );
+        }
+        const notes: string[] = [];
+        const list = await context.readResource?.(`${args.sieveSource}-rules`);
+        const listed = (list?.rules ?? []) as ListedRef[];
+        if (!list) {
+          notes.push(
+            `No rules list "${args.sieveSource}-rules": build again with this version, so UI rules can be compared with the config.`,
+          );
+        }
+
+        const apiToken = resolveReadToken(context.globalArgs);
+        const session = await fetchSession(
+          apiToken,
+          context.globalArgs.sessionUrl ?? DEFAULT_SESSION_URL,
+        );
+        const mailboxes = await fetchMailboxes(
+          session.apiUrl,
+          apiToken,
+          session.primaryAccounts[JMAP_MAIL_URN],
+        );
+        const { idToPath } = mailboxLookup(mailboxes);
+
+        const ui = uiRules(script).map((r) => {
+          const c = coverage(r, listed, idToPath);
+          return {
+            ...r,
+            folder: c.folder,
+            status: c.status,
+            configRule: c.rule
+              ? {
+                setup: c.rule.setup,
+                index: c.rule.index,
+                name: c.rule.name,
+                label: c.rule.label,
+              }
+              : null,
+          };
+        });
+        const seen = new Set<string>();
+        const missingFolderIds = folderIds(script).filter((f) => {
+          if (idToPath.has(f.id) || seen.has(f.id)) return false;
+          seen.add(f.id);
+          return true;
+        });
+        const handle = await context.writeResource("reconcile", args.name, {
+          reconciledAt: new Date().toISOString(),
+          snapshot: {
+            name: args.snapshot,
+            sha256: String(snap.sha256 ?? ""),
+            takenAt: String(snap.takenAt ?? ""),
+          },
+          generatedAt: typeof gen.generatedAt === "string"
+            ? gen.generatedAt
+            : null,
+          blocks: compareBlocks(script, gen.script),
+          uiRules: ui,
+          unmanaged: unmanagedCode(script),
+          missingFolderIds,
+          notes,
+        });
+        return { dataHandles: [handle] };
       },
     },
 
