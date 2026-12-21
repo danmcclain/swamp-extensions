@@ -24,6 +24,8 @@ published before the monorepo, or from a squashed branch).
   on docker hosts)
 - Never accept a container health that cannot be read, and log why the health
   check fails
+- Keep the calls a rollback needs: the health re-checks of safeUpdate and
+  safeOsUpdate stop early instead of using them, so the update still rolls back
 
 ## 2026.11.14.1 (2026-11-14)
 

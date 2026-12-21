@@ -3029,6 +3029,30 @@ Deno.test("evalHealthWithGrace: gives up after the window and returns the last u
   assertEquals(l.lines.length, 4);
 });
 
+Deno.test("evalHealthWithGrace: with a budget it stops re-checking before the calls kept for later", async () => {
+  const c = fakeTiming();
+  const v = verdicts(false);
+  const l = collectLogger();
+  const book: import("./patch_fleet.ts").CallBook = { used: 90, reserved: 0 };
+  // Each evaluation costs 2 calls; 4 are kept for the rollback.
+  const res = await fleet.evalHealthWithGrace(
+    () => {
+      book.used += 2;
+      return v.evaluate();
+    },
+    3600,
+    l.logger,
+    c.timing,
+    { book, keep: 4 },
+  );
+  assertEquals(res.healthy, false);
+  // 90 → 92, 94, 96: one more would leave fewer than 4.
+  assertEquals(v.calls(), 3);
+  assertEquals(book.used, 96);
+  assert(fleet.INVOCATION_CAP - book.used >= 4);
+  assertStringIncludes(JSON.stringify(l.lines), "health re-checks stop");
+});
+
 Deno.test("evalHealthWithGrace: healthGraceSec 0 evaluates exactly once", async () => {
   const c = fakeTiming();
   const v = verdicts(false, true);
@@ -12096,6 +12120,52 @@ Deno.test("safeUpdate: a running container with unreadable health is never healt
       "health of nginx:1 is unreadable: unreadable State JSON",
     );
     assertEquals(logs.split("is unreadable").length - 1, 1);
+  });
+});
+
+Deno.test("safeUpdate: a tight health poll stops before swamp's call limit and still rolls back", async () => {
+  const id1 = "1".repeat(64);
+  const id2 = "2".repeat(64);
+  await withFake({
+    FAKE_SWAMP_PS: execOut("abc123\n"),
+    FAKE_SWAMP_INSPECT_1: execOut(
+      `abc123def456|nginx:1|sha256:${id1}|running|{not json\n`,
+    ),
+    FAKE_SWAMP_INSPECT_2: execOut(
+      `abc123def456|nginx:1|sha256:${id2}|running|{not json\n`,
+    ),
+    FAKE_SWAMP_EXEC: execOut(""),
+  }, async () => {
+    // The fake answers like swamp past 100 calls, so a run that used them all
+    // could not roll back.
+    const t = mkCtx({
+      sshModel: "ssh",
+      machines: [{
+        host: "dock1",
+        docker: { composePath: "/srv/app", service: "web" },
+      }],
+    }, { maxRunModelCalls: fleet.INVOCATION_CAP });
+    await model.methods.safeUpdate.execute(
+      model.methods.safeUpdate.arguments.parse({
+        host: "dock1",
+        healthTimeoutSec: 3600,
+        pollIntervalSec: 0,
+      }),
+      t.ctx,
+    );
+    const update = t.one("update");
+    assertEquals(update.outcome, "rolled-back");
+    const logs = String(update.logs);
+    assertStringIncludes(logs, "health polls stop:");
+    assertStringIncludes(logs, "kept for the rollback");
+    assert(t.calls.length <= fleet.INVOCATION_CAP, `${t.calls.length} calls`);
+    // The restore ran (and the confirming health round after it), within the limit.
+    assertEquals(
+      t.calls.filter((c) =>
+        JSON.stringify(c.arguments ?? {}).includes("'restore'")
+      ).length,
+      1,
+    );
   });
 });
 

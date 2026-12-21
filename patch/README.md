@@ -865,6 +865,15 @@ window applies to both the CT path and the VM / bare-metal path of
 which is immediate. A machine with no health checks keeps the reachability
 fallback, with no wait.
 
+**Calls for the rollback.** swamp allows a method run 100 `runModel` calls, and
+each health round uses one or more. The re-checks stop early when one more round
+would use the calls the method needs after it: in `safeOsUpdate` 4 for the
+rollback, in `safeUpdate` one per image (and one to recreate, on the root path)
+and one health round to confirm. The health then counts as failed, so the update
+rolls back, and the log says `health re-checks stop` (`health polls stop` in
+`safeUpdate`). The defaults never get there; a very short `pollIntervalSec` or a
+long `healthTimeoutSec` can.
+
 **Secrets:** a check runs as the patch login, and the login must not be able to
 read secrets. Choose a check that needs no credential: a `service` state, an
 `http` endpoint, or a command that only tests that the app answers. Do not give
@@ -1289,7 +1298,7 @@ methods: {
 | `scan` | Fan out over the fleet: collect OS package status + docker image drift per machine, evaluate health, and refresh `source` app-update checks. Batched (one ssh call for all ssh hosts, one call per Proxmox node for its CTs, one health call per machine) and resilient: one unreachable host or node can't sink the run. See the [scan call budget](#the-scan-call-budget). |
 | `import` | Emit a suggested `machines:` block seeded from the `sshModel` host list and Proxmox guest discovery (VMs → `vm`, CTs → `ct` + commented `source`). Paste into `globalArguments` and decorate. |
 | `safeOsUpdate` | Snapshot-guarded OS update for one machine (see below). Refused unless the machine's `osUpdatePolicy` is `managed` and `os` is on. |
-| `safeUpdate` | Health-checked, rollback-capable **docker** update: record image ids → pull + `up -d` → wait for health → roll back to the prior image on failure. Replaced images are retained for `retentionHours` (pruned by `pruneImages`). |
+| `safeUpdate` | Health-checked, rollback-capable **docker** update: record image ids → pull + `up -d` → wait for health (polls stop early to keep the calls the rollback needs) → roll back to the prior image on failure. Replaced images are retained for `retentionHours` (pruned by `pruneImages`). |
 | `reboot` | Graceful reboot: `systemctl reboot` (ssh, through the exact `sudo -n systemd-run` entry so the call returns before the link drops) or `pct reboot` (a CT on the `pct` path). Refused on a `scan-only` machine, also with `force`. Guarded on `needsReboot` unless `force`; waits for return (`waitTimeoutSec`, default 300 s: a scan every 10 s, at most 15 scans, so a longer wait scans less often); runs health as **detection** (with the `healthGraceSec` grace window, default 120 s). |
 | `rollback` | Deliberately revert a machine to its newest retained pre-update snapshot, or a named one, through the snapshotter that took it (VM or CT snapshot rollback through the node model / `pct rollback` on the `unsafe.pctExec` path / your `snapshotter`'s `rollback`). The recovery for a reboot/update that left a host unhealthy. Then runs health, with the `healthGraceSec` grace window (default 120 s). |
 | `pruneSnapshots` | Delete retained pre-update snapshots past their retention window that are health-confirmed, reboot-confirmed (when a reboot was needed), and pass a fresh check: the host answers a scan (over ssh, or over `pct` on its node for a CT on the `pct` path) and has no reboot pending. A snapshot of a host that is no longer in the fleet is kept. `dryRun` to preview. Each snapshot is deleted by the snapshotter that took it: VM or CT → node-model delete (`pct delsnapshot` on the `pct` path); your `snapshotter` → `deleteSnapshot`. |

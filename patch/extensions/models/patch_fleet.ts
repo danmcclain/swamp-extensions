@@ -2562,6 +2562,32 @@ export function rebootWaitPollMs(waitTimeoutSec: number): number {
 /** Clock of the busy-guard waits. Tests replace it; the default is real time. */
 export const busyPolling: { timing: GuardTiming } = { timing: REAL_TIMING };
 
+/** A polling loop's share of swamp's runModel calls: the execution's call book, and the
+ *  calls the method still needs after the loop (its rollback and the like). */
+export interface PollBudget {
+  book: CallBook;
+  keep: number;
+}
+
+/** The calls the method may still spend on its own: what is left of swamp's limit after
+ *  the calls kept for resuming busy guards and, with a budget, the calls kept for later. */
+export function callsLeft(b: PollBudget): number {
+  return INVOCATION_CAP - b.book.used - b.book.reserved - b.keep;
+}
+
+/** True when one more round of `roundCost` calls leaves the kept calls alone. */
+export function canAffordRound(
+  b: PollBudget | undefined,
+  roundCost: number,
+): boolean {
+  return b === undefined || callsLeft(b) >= roundCost;
+}
+
+/** The calls the rollback steps of safeOsUpdate need after its health check: the
+ *  snapshotter's rollback, the scan of the restored machine, its package list, and one
+ *  spare. */
+export const OS_ROLLBACK_CALLS = 4;
+
 /** Evaluate health, and while it is unhealthy re-evaluate every `intervalMs` (10 s)
  *  until it is healthy or `graceSec` has elapsed. Returns the final result. Each failed
  *  attempt is logged at info with the failing labels. `graceSec` 0 = one evaluation.
@@ -2573,10 +2599,15 @@ export async function evalHealthWithGrace(
   logger: Logger,
   timing: Pick<typeof healthPolling, "intervalMs" | "sleep" | "now"> =
     healthPolling,
+  budget?: PollBudget,
 ): Promise<HealthResult> {
   const deadline = timing.now() + graceSec * 1000;
+  // The most calls one evaluation has used: the cost of the next one.
+  let roundCost = 0;
   for (let attempt = 1;; attempt++) {
+    const usedBefore = budget?.book.used ?? 0;
     const res = await evaluate();
+    roundCost = Math.max(roundCost, (budget?.book.used ?? 0) - usedBefore);
     if (res.healthy) return res;
     logger.info("health attempt {attempt} failed: {labels}", {
       attempt,
@@ -2584,6 +2615,13 @@ export async function evalHealthWithGrace(
     });
     const remainingMs = deadline - timing.now();
     if (remainingMs <= 0) return res;
+    if (!canAffordRound(budget, roundCost)) {
+      logger.info(
+        "health re-checks stop: {left} runModel calls left, {keep} kept for the steps after the check",
+        { left: callsLeft(budget!), keep: budget!.keep },
+      );
+      return res;
+    }
     await timing.sleep(Math.min(timing.intervalMs, remainingMs));
   }
 }
@@ -5866,13 +5904,34 @@ export const model = {
 
         const deadline = Date.now() + args.healthTimeoutSec * 1000;
         let healthyAfter = false;
+        // Keep swamp's runModel calls for the rollback: one restore per image (the direct
+        // path tags each and recreates once) and one health round to confirm it. The
+        // polls stop early rather than use them, and an unconfirmed health rolls back.
+        const book = callBook(context);
+        let roundCost = 0;
+        const rollbackCalls = () =>
+          before.size + (project !== null ? 0 : 1) + Math.max(1, roundCost);
         for (;;) {
+          const usedBefore = book.used;
           const h = await health();
+          roundCost = Math.max(roundCost, book.used - usedBefore);
           if (h === true) {
             healthyAfter = true;
             break;
           }
           if (Date.now() >= deadline) break;
+          const budget = {
+            book,
+            keep: args.rollbackOnFailure ? rollbackCalls() : 0,
+          };
+          if (!canAffordRound(budget, roundCost)) {
+            log(
+              `health polls stop: ${
+                callsLeft(budget)
+              } runModel calls left, ${budget.keep} kept for the rollback`,
+            );
+            break;
+          }
           await new Promise((r) => setTimeout(r, args.pollIntervalSec * 1000));
         }
 
@@ -6058,6 +6117,11 @@ export const model = {
             () => evalHealth(machine, checks, sshModel, swamp),
             args.healthGraceSec,
             context.logger,
+            healthPolling,
+            {
+              book: callBook(context),
+              keep: args.rollbackOnFailure ? OS_ROLLBACK_CALLS : 0,
+            },
           );
           lastHealth = h;
           log(
@@ -6510,6 +6574,8 @@ export const model = {
             () => evalHealth(machine, checks, sshModel, swamp),
             args.healthGraceSec,
             context.logger,
+            healthPolling,
+            { book: callBook(context), keep: 0 },
           );
           appHealthy = h.healthy;
           rebootHealth = h;
@@ -6688,6 +6754,8 @@ export const model = {
             () => evalHealth(machine, checks, sshModel, swamp),
             args.healthGraceSec,
             context.logger,
+            healthPolling,
+            { book: callBook(context), keep: 0 },
           );
           healthy = h.healthy;
           log(
