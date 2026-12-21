@@ -1391,8 +1391,30 @@ async function definitionGlobals(
   return ga && typeof ga === "object" ? ga as Record<string, unknown> : {};
 }
 
+/** The runModel calls of one method execution, as the fleet counts them: its own calls,
+ *  plus one nested call for each busy guard drain and resume. `reserved` calls are kept
+ *  for resuming drained busy guards: the method's own calls may not use them. Nested
+ *  calls of plugged models (source, snapshotter, osUpdater) are not seen here. */
+export interface CallBook {
+  used: number;
+  reserved: number;
+}
+
+const callBooks = new WeakMap<object, CallBook>();
+
+/** The call book of a method execution (its context). */
+export function callBook(context: object): CallBook {
+  let b = callBooks.get(context);
+  if (!b) {
+    b = { used: 0, reserved: 0 };
+    callBooks.set(context, b);
+  }
+  return b;
+}
+
 /** The SwampApi of a method: swamp's in-process `runModel` / `readModelData` / definitions. */
 export function methodSwamp(context: SwampMethodCtx): SwampApi {
+  const book = callBook(context);
   const api: SwampApi = {
     run: async (model, method, args = {}) => {
       if (!context.runModel) {
@@ -1402,6 +1424,15 @@ export function methodSwamp(context: SwampMethodCtx): SwampApi {
           error: "context.runModel is not available in this execution",
         };
       }
+      if (book.used + book.reserved >= INVOCATION_CAP) {
+        return {
+          ok: false,
+          artifacts: [],
+          error:
+            `${INVOCATION_CAP_TEXT} reached: ${book.used} of ${INVOCATION_CAP} runModel calls used and ${book.reserved} kept for resuming busy guards, so ${model} ${method} did not run`,
+        };
+      }
+      book.used++;
       let res: RunModelResult;
       try {
         res = await context.runModel({
@@ -2517,6 +2548,16 @@ export const healthPolling: {
   sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
   now: () => Date.now(),
 };
+
+/** The most scans a reboot makes while it waits for the host to come back. Each scan
+ *  is a runModel call, and a guarded reboot shares swamp's 100 calls with its guards. */
+export const REBOOT_WAIT_SCANS = 15;
+
+/** The pause between two scans of a reboot's wait: 10 s, longer for a waitTimeoutSec
+ *  that would otherwise need more than REBOOT_WAIT_SCANS scans. */
+export function rebootWaitPollMs(waitTimeoutSec: number): number {
+  return Math.max(10_000, Math.ceil(waitTimeoutSec * 1000 / REBOOT_WAIT_SCANS));
+}
 
 /** Clock of the busy-guard waits. Tests replace it; the default is real time. */
 export const busyPolling: { timing: GuardTiming } = { timing: REAL_TIMING };
@@ -4724,27 +4765,46 @@ export function guardedExecute<
       args.busyWaitSec,
       ...guards.map((g) => g.waitSec),
     );
-    return withBusyGuards(
-      guards,
-      args.host,
-      { ...args, busyWaitSec },
-      (model, m, a) => swamp.run(model, m, a),
-      log,
-      (gate) =>
-        writeBusyRecords(
-          method,
-          machine,
-          args as unknown as {
-            host: string;
-            mode?: "safe" | "full";
-            service?: string;
-          },
-          context,
-          gate,
-        ),
-      () => inner(args, context),
-      busyPolling.timing,
-    );
+    const book = callBook(context);
+    // A drain or resume makes one nested call to reach its system: count it too.
+    const guardRun = async (
+      model: string,
+      m: string,
+      a: Record<string, unknown>,
+    ) => {
+      const res = await swamp.run(model, m, a);
+      if (m === "drain" || m === "resume") book.used++;
+      return res;
+    };
+    try {
+      return await withBusyGuards(
+        guards,
+        args.host,
+        { ...args, busyWaitSec },
+        guardRun,
+        log,
+        (gate) =>
+          writeBusyRecords(
+            method,
+            machine,
+            args as unknown as {
+              host: string;
+              mode?: "safe" | "full";
+              service?: string;
+            },
+            context,
+            gate,
+          ),
+        () => inner(args, context),
+        busyPolling.timing,
+        { reserve: (calls) => (book.reserved = calls) },
+      );
+    } finally {
+      context.logger.info(
+        "{method} of {host}: {used} of {cap} runModel calls used (the fleet's count)",
+        { method, host: args.host, used: book.used, cap: INVOCATION_CAP },
+      );
+    }
   };
 }
 
@@ -6269,7 +6329,9 @@ export const model = {
         wait: z.boolean().default(true).describe(
           "Wait for the host to return, then re-scan to confirm",
         ),
-        waitTimeoutSec: z.number().int().default(300),
+        waitTimeoutSec: z.number().int().default(300).describe(
+          "How long to wait for the host to answer a scan again. It scans every 10 s, at most REBOOT_WAIT_SCANS (15) times: a longer wait scans less often.",
+        ),
         healthGraceSec: z.number().int().min(0).default(120).describe(
           "Grace window for the post-reboot health detection. While the machine is unhealthy, re-check every 10 s until healthy or this many seconds have passed. 0 = check once.",
         ),
@@ -6415,6 +6477,9 @@ export const model = {
         if (args.wait) {
           await sleep(transport.rebootSettleMs); // let it actually go down first
           const deadline = Date.now() + args.waitTimeoutSec * 1000;
+          // At most REBOOT_WAIT_SCANS scans (each one runModel call): a long timeout waits
+          // longer between scans instead of scanning more often.
+          const waitPollMs = rebootWaitPollMs(args.waitTimeoutSec);
           for (;;) {
             const inv = await os.scan();
             if (inv) {
@@ -6424,7 +6489,7 @@ export const model = {
               break;
             }
             if (Date.now() >= deadline) break;
-            await sleep(10000);
+            await sleep(waitPollMs);
           }
           log(
             confirmed

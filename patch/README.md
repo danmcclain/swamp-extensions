@@ -1082,27 +1082,36 @@ The flow, per method run:
 1. A machine without `busyGuards`, or a run with `ignoreBusy: true`, skips all of
    this. A `scan-only` machine is refused first, and a `reboot` that the last
    scan says is not needed is skipped first, so neither drains anything.
-2. `drain` on each guard with `drain: true`. A failed drain resumes the guards
+2. `busy` once on each guard with `drain: true`. A guard that cannot answer (a
+   failed run, or no boolean `busy`) ends the run as `busy` at once, with
+   nothing drained: it would count as busy in every round, so a drain would only
+   stop new work for the whole wait. A busy answer still drains.
+3. `drain` on each guard with `drain: true`. A failed drain resumes the guards
    drained before it and ends the run as `busy`.
-3. `busy` on every guard. While one says busy, ask again every `busyPollSec`
+4. `busy` on every guard. While one says busy, ask again every `busyPollSec`
    (default 30 s, min 5) until the wait has passed: the longest of the run's
    `busyWaitSec` (default 0 = ask once) and the guards' `waitSec` (default 0).
    A long wait gets a longer interval, so the guards stay within 40 `runModel`
    calls: swamp allows a run 100, nested calls included, and the method needs
    the rest for its own commands and its rollback. Each round asks every guard,
-   and a draining guard costs 4 calls for drain and resume (with the nested call
-   to its own system), so the rounds are `(40 − 4 × draining guards) ÷ guards`,
-   at least 1: 40 for one guard, 36 for one draining guard, 18 for a draining
-   and a plain guard. A drained guard is asked with `drained: true`.
+   and a draining guard costs 5 calls outside the rounds (the first `busy`, then
+   drain and resume with the nested call to its own system), so the rounds are
+   `(40 − 5 × draining guards) ÷ guards`, at least 1: 40 for one guard, 35 for
+   one draining guard, 17 for a draining and a plain guard. A drained guard is
+   asked with `drained: true`. A guard's `busy` should make no nested call.
    A drain can take effect after `drain` returns, so give a draining guard a
    `waitSec` long enough for that and for the work it waits for: then a
    scheduled run needs no argument.
-4. Still busy: the method changes nothing, writes its result record (`os-update-`,
+5. Still busy: the method changes nothing, writes its result record (`os-update-`,
    `update-` or `reboot-<host>`) and a `run` record with outcome **`busy`**, the
    reasons in `logs`, and **succeeds**, so a schedule just tries again later.
    Free: the method runs as usual.
-5. `resume` on every drained guard, whatever the outcome, also when the method
-   throws. A failed resume fails the run (new work would stay stopped).
+6. `resume` on every drained guard, whatever the outcome, also when the method
+   throws. A failed resume fails the run (new work would stay stopped). While the
+   method runs, 2 calls per drained guard are kept for its resume: a method
+   call that would use them is refused (it fails as at swamp's limit), so the
+   resume always gets its calls. The run logs how many calls it used (the
+   fleet's count; nested calls of plugged models are not in it).
 
 A guard **fails closed**: a failed `busy` run, or an answer without a boolean
 `busy`, counts as busy. To change a machine whose guard is broken (e.g. the CI
@@ -1281,7 +1290,7 @@ methods: {
 | `import` | Emit a suggested `machines:` block seeded from the `sshModel` host list and Proxmox guest discovery (VMs → `vm`, CTs → `ct` + commented `source`). Paste into `globalArguments` and decorate. |
 | `safeOsUpdate` | Snapshot-guarded OS update for one machine (see below). Refused unless the machine's `osUpdatePolicy` is `managed` and `os` is on. |
 | `safeUpdate` | Health-checked, rollback-capable **docker** update: record image ids → pull + `up -d` → wait for health → roll back to the prior image on failure. Replaced images are retained for `retentionHours` (pruned by `pruneImages`). |
-| `reboot` | Graceful reboot: `systemctl reboot` (ssh, through the exact `sudo -n systemd-run` entry so the call returns before the link drops) or `pct reboot` (a CT on the `pct` path). Refused on a `scan-only` machine, also with `force`. Guarded on `needsReboot` unless `force`; waits for return; runs health as **detection** (with the `healthGraceSec` grace window, default 120 s). |
+| `reboot` | Graceful reboot: `systemctl reboot` (ssh, through the exact `sudo -n systemd-run` entry so the call returns before the link drops) or `pct reboot` (a CT on the `pct` path). Refused on a `scan-only` machine, also with `force`. Guarded on `needsReboot` unless `force`; waits for return (`waitTimeoutSec`, default 300 s: a scan every 10 s, at most 15 scans, so a longer wait scans less often); runs health as **detection** (with the `healthGraceSec` grace window, default 120 s). |
 | `rollback` | Deliberately revert a machine to its newest retained pre-update snapshot, or a named one, through the snapshotter that took it (VM or CT snapshot rollback through the node model / `pct rollback` on the `unsafe.pctExec` path / your `snapshotter`'s `rollback`). The recovery for a reboot/update that left a host unhealthy. Then runs health, with the `healthGraceSec` grace window (default 120 s). |
 | `pruneSnapshots` | Delete retained pre-update snapshots past their retention window that are health-confirmed, reboot-confirmed (when a reboot was needed), and pass a fresh check: the host answers a scan (over ssh, or over `pct` on its node for a CT on the `pct` path) and has no reboot pending. A snapshot of a host that is no longer in the fleet is kept. `dryRun` to preview. Each snapshot is deleted by the snapshotter that took it: VM or CT → node-model delete (`pct delsnapshot` on the `pct` path); your `snapshotter` → `deleteSnapshot`. |
 | `pruneImages` | Delete retained previous docker images past their retention window (via `docker rmi`, which refuses if still in use). `dryRun` to preview. |

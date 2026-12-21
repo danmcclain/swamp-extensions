@@ -11639,6 +11639,7 @@ Deno.test("reboot: a drain guard is drained, asked, and resumed after the reboot
     );
     assertEquals(t.one("reboot").outcome, "rebooted");
     assertEquals(callNames(t), [
+      "ci busy",
       "ci drain",
       "ci busy",
       "ssh exec",
@@ -11668,7 +11669,12 @@ Deno.test("reboot: busy after busyWaitSec still resumes the drained guard", asyn
       t.ctx,
     );
     assertEquals(t.one("reboot").outcome, "busy");
-    assertEquals(callNames(t), ["ci drain", "ci busy", "ci resume"]);
+    assertEquals(callNames(t), [
+      "ci busy",
+      "ci drain",
+      "ci busy",
+      "ci resume",
+    ]);
   });
 });
 
@@ -11829,8 +11835,82 @@ Deno.test("reboot: a failed drain is busy, and nothing runs", async () => {
     const reboot = t.one("reboot");
     assertEquals(reboot.outcome, "busy");
     assertStringIncludes(String(reboot.logs), "could not drain: drain failed");
-    assertEquals(callNames(t), ["ci drain"]);
+    assertEquals(callNames(t), ["ci busy", "ci drain"]);
   });
+});
+
+Deno.test("reboot: a guard that cannot answer before the drain is not drained, and nothing runs", async () => {
+  await withFake({ FAKE_SWAMP_BUSY_RC: "1" }, async () => {
+    const t = mkCtx(
+      {
+        sshModel: "ssh",
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", drain: true, waitSec: 1800 }],
+        }],
+      },
+      { stored: { hv1: { needsReboot: true } } },
+    );
+    await model.methods.reboot.execute(
+      model.methods.reboot.arguments.parse({ host: "hv1", wait: false }),
+      t.ctx,
+    );
+    const reboot = t.one("reboot");
+    assertEquals(reboot.outcome, "busy");
+    assertStringIncludes(String(reboot.logs), "not draining");
+    assertEquals(callNames(t), ["ci busy"]);
+  });
+});
+
+Deno.test("reboot: near swamp's call limit the method's own calls are refused, and the drained guard is still resumed", async () => {
+  await withFake({ FAKE_SWAMP_EXEC: execOut("", 0) }, async () => {
+    const t = mkCtx(
+      {
+        sshModel: "ssh",
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", drain: true }],
+        }],
+      },
+      { stored: { hv1: { needsReboot: true } } },
+    );
+    // As if this execution had already made 95 calls: busy (96), drain and its
+    // nested call (98), busy drained (99). The 2 resume calls are kept, so the
+    // reboot's exec (it would be 100 + 2) is refused, and resume still runs.
+    fleet.callBook(t.ctx).used = 95;
+    await assertRejects(
+      () =>
+        model.methods.reboot.execute(
+          model.methods.reboot.arguments.parse({ host: "hv1", wait: false }),
+          t.ctx,
+        ),
+      Error,
+      "kept for resuming busy guards, so ssh exec did not run",
+    );
+    assertEquals(callNames(t), [
+      "ci busy",
+      "ci drain",
+      "ci busy",
+      "ci resume",
+    ]);
+    assertEquals(fleet.callBook(t.ctx).used, 101);
+    assertStringIncludes(
+      JSON.stringify(t.logs()),
+      `"used":101,"cap":100`,
+    );
+  });
+});
+
+Deno.test("rebootWaitPollMs: 10 s, longer when the wait would need more than REBOOT_WAIT_SCANS scans", () => {
+  assertEquals(fleet.rebootWaitPollMs(60), 10_000);
+  assertEquals(fleet.rebootWaitPollMs(150), 10_000);
+  assertEquals(fleet.rebootWaitPollMs(300), 20_000);
+  for (const sec of [60, 300, 900, 3600]) {
+    assert(
+      Math.ceil(sec * 1000 / fleet.rebootWaitPollMs(sec)) <=
+        fleet.REBOOT_WAIT_SCANS,
+    );
+  }
 });
 
 Deno.test("safeOsUpdate: a busy guard stops it before the scan and the snapshot", async () => {
@@ -12050,6 +12130,7 @@ Deno.test("reboot: a drained guard is asked busy with drained: true; a check-onl
     );
     const busy = t.calls.filter((c) => c.method === "busy");
     assertEquals(busy.map((c) => [c.definition, c.arguments]), [
+      ["ci", { host: "hv1" }],
       ["ci", { host: "hv1", drained: true }],
       ["backup", { host: "hv1" }],
     ]);

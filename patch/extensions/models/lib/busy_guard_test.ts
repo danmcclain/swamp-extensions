@@ -15,6 +15,7 @@ import {
   MAX_BUSY_ROUNDS,
   maxBusyRounds,
   pollIntervalSec,
+  RESUME_CALLS,
   withBusyGuards,
 } from "./busy_guard.ts";
 
@@ -208,21 +209,85 @@ Deno.test("busyGate: every guard must be free; one busy guard keeps the machine 
   assertEquals(g.busy.map((b) => b.model), ["b"]);
 });
 
-Deno.test("busyGate: drain runs before the first busy question", async () => {
+Deno.test("busyGate: one busy question, then the drain, then busy with drained: true", async () => {
   const s = stub({ "ci busy": [free] });
   const g = await busyGate([ciDrain], "h", opts(), s.run, noop);
   assertEquals(g.proceed, true);
   assertEquals(g.drained, [ciDrain]);
   assertEquals(s.calls, [
+    'ci busy {"host":"h"}',
     'ci drain {"host":"h"}',
     'ci busy {"host":"h","drained":true}',
   ]);
 });
 
-Deno.test("busyGate: a failed drain stops before any busy question and resumes the guards drained before it", async () => {
+Deno.test("busyGate: a guard that cannot answer before the drain is not drained, and it ends busy at once", async () => {
+  for (
+    const pre of [
+      { ok: false, error: "Forgejo unreachable" },
+      { ok: true, artifacts: [{ nope: 1 }] },
+    ]
+  ) {
+    const s = stub({ "ci busy": [pre, free] });
+    const c = clock();
+    const g = await busyGate(
+      [ciDrain],
+      "h",
+      opts({ busyWaitSec: 1800 }),
+      s.run,
+      noop,
+      c.timing,
+    );
+    assertEquals(g.proceed, false);
+    assertEquals(g.drained, []);
+    assertEquals(g.busy[0].failed, true);
+    assertStringIncludes(g.logs.join("\n"), "not draining");
+    assertEquals(s.calls, ['ci busy {"host":"h"}']);
+    assertEquals(c.sleeps, [], "no wait: CI is not held for busyWaitSec");
+  }
+});
+
+Deno.test("busyGate: a busy answer before the drain still drains, so running work can finish", async () => {
+  const s = stub({ "ci busy": [busyJobs, free] });
+  const g = await busyGate([ciDrain], "h", opts(), s.run, noop);
+  assertEquals(g.proceed, true);
+  assertEquals(s.calls.map((c) => c.split(" {")[0]), [
+    "ci busy",
+    "ci drain",
+    "ci busy",
+  ]);
+});
+
+Deno.test("withBusyGuards: keeps the resume calls back while the method runs, and frees them for the resume", async () => {
+  const s = stub({ "ci busy": [free], "backup busy": [free] });
+  const reserves: Array<[number, string]> = [];
+  let phase = "gate";
+  await withBusyGuards(
+    [ciDrain, { model: "backup", drain: false }],
+    "h",
+    opts(),
+    (m, me, a) => {
+      if (me === "resume") phase = "resume";
+      return s.run(m, me, a);
+    },
+    noop,
+    () => Promise.resolve(null),
+    () => {
+      phase = "body";
+      return Promise.resolve(null);
+    },
+    undefined,
+    { reserve: (n) => reserves.push([n, phase]) },
+  );
+  assertEquals(reserves, [[RESUME_CALLS, "gate"], [0, "body"]]);
+});
+
+Deno.test("busyGate: a failed drain stops before the busy rounds and resumes the guards drained before it", async () => {
   const a: BusyGuardRef = { model: "a", drain: true };
   const b: BusyGuardRef = { model: "b", drain: true };
   const s = stub({
+    "a busy": [free],
+    "b busy": [free],
     "b drain": [{ ok: false, error: "runner-pool unreachable" }],
   });
   const g = await busyGate([a, b], "h", opts(), s.run, noop);
@@ -233,6 +298,8 @@ Deno.test("busyGate: a failed drain stops before any busy question and resumes t
     "could not drain: runner-pool unreachable",
   );
   assertEquals(s.calls.map((c) => c.split(" {")[0]), [
+    "a busy",
+    "b busy",
     "a drain",
     "b drain",
     "a resume",
@@ -258,7 +325,7 @@ Deno.test("withBusyGuards: runs the body when free and resumes after it", async 
     },
   );
   assertEquals(out, "done");
-  assertEquals(order, ["ci drain", "ci busy", "body", "ci resume"]);
+  assertEquals(order, ["ci busy", "ci drain", "ci busy", "body", "ci resume"]);
 });
 
 Deno.test("withBusyGuards: busy runs onBusy, not the body, and still resumes", async () => {

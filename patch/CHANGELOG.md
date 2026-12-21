@@ -14,8 +14,12 @@ published before the monorepo, or from a squashed branch).
 - Busy guards hold updates and reboots while a host is in use: a machine's
   `busyGuards` name models with `busy`, and optionally `drain` and `resume` (for
   example `@dmc/forgejo/ci-guard` for a CI runner pool)
+- Ask a draining guard once before its drain: a guard that cannot answer ends
+  the run busy at once, so a broken guard never holds new work for the wait
 - Keep the busy guards within swamp's limit of 100 nested model calls: the
-  number of busy polls depends on the number of guards and drains
+  number of busy polls depends on the number of guards and drains, the calls for
+  each resume are kept back while the method runs, and a reboot's wait makes at
+  most 15 scans
 - Read docker health from the State JSON for Docker 29 (re-run `provisionAccess`
   on docker hosts)
 - Never accept a container health that cannot be read, and log why the health
