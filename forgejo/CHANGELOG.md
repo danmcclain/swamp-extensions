@@ -9,9 +9,7 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
-## Unreleased
-
-On a branch as version 2026.12.20.1, not published yet:
+## 2026.12.20.1 (2026-12-21)
 
 New type @dmc/forgejo/ci-guard, a busy guard for @dmc/patch: `busy` is busy
 while Forgejo Actions jobs on any one of the pool's labels run, and after a
