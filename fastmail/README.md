@@ -103,17 +103,17 @@ variable, so it has no standard form: the simple dialect skips it and says so in
 the method's summary.
 
 **Rules list.** `sieve_generate` also writes a `rules` resource, named
-`output.name`. It lists every rule that the generated sieve runs, in the same
-order: direct rules, each file setup's per-category sender rules, its exclude
-rule and its bulk rule, and the allowlists. Each entry has the setup, the
-position and name of the rule, its conditions in a neutral form, the same
-conditions as a JMAP `Email/query` filter, its effect (`folder`, `spam`, `keep`,
-`other` or `notSpam`) and whether it stops later rules. It does not depend on
-the dialect. A tool can use it to check mail against every rule, without parsing
-a sieve or the config:
+`<output.name>-rules` (default `custom-rules`). It lists every rule that the
+generated sieve runs, in the same order: direct rules, each file setup's
+per-category sender rules, its exclude rule and its bulk rule, and the
+allowlists. Each entry has the setup, the position and name of the rule, its
+conditions in a neutral form, the same conditions as a JMAP `Email/query`
+filter, its effect (`folder`, `spam`, `keep`, `other` or `notSpam`) and whether
+it stops later rules. It does not depend on the dialect. A tool can use it to
+check mail against every rule, without parsing a sieve or the config:
 
 ```bash
-swamp data query 'behavior("my-fastmail") && name == "custom" && specName == "rules"' \
+swamp data query 'behavior("my-fastmail") && name == "custom-rules"' \
   --select content.rules
 ```
 

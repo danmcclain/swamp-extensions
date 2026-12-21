@@ -32,8 +32,9 @@ On main as version 2026.12.11.1, not published yet:
   5228 Sieve, and all simple setups go in one script, `<output.name>-simple`. A
   spam allowlist has no standard form: the simple dialect skips it (before, it
   was built as a file setup).
-- sieve_generate writes a `rules` resource: every rule the sieve runs, in order,
-  with neutral conditions, a JMAP filter and the effect.
+- sieve_generate writes a `rules` resource, `<output.name>-rules`: every rule
+  the sieve runs, in order, with neutral conditions, a JMAP filter and the
+  effect.
 - The plan report footer no longer tells you to approve a workflow step.
 
 ## 2026.09.15.1 (2026-09-15)

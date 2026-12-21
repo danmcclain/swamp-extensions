@@ -86,6 +86,11 @@ async function generate(
       name: string,
       data: Record<string, unknown>,
     ) => {
+      // swamp stores data by name across specs: one run cannot write a
+      // name twice.
+      if (written.some((w) => w.name === name)) {
+        return Promise.reject(new Error(`${name} is already written`));
+      }
       written.push({ spec, name, data });
       return Promise.resolve({ name });
     },
@@ -114,7 +119,7 @@ function sieve(written: Written[], name: string): string {
 function listed(written: Written[]): any[] {
   const w = written.find((x) => x.spec === "rules");
   assert(w, "no rules resource");
-  assertEquals(w.name, "custom");
+  assertEquals(w.name, "custom-rules");
   // deno-lint-ignore no-explicit-any
   return (w.data as any).rules;
 }

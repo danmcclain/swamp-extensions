@@ -1448,8 +1448,8 @@ const SieveArgsSchema = z.object({
   }).default({ name: "custom" }).describe(
     "Assembles all fastmail setups into one custom-sieve resource, plus one resource per " +
       "Fastmail box (<name>-box1, <name>-box2) holding only the text to paste there. All " +
-      "simple setups go into one standard script, <name>-simple. The rules list (a `rules` " +
-      "resource) gets this name too.",
+      "simple setups go into one standard script, <name>-simple, and the rules list (a `rules` " +
+      "resource) is <name>-rules.",
   ),
 });
 
@@ -2420,7 +2420,7 @@ export const model = {
         );
         // Every rule, in sieve order, for tools that check mail against them.
         handles.push(
-          await context.writeResource("rules", args.output.name, {
+          await context.writeResource("rules", `${args.output.name}-rules`, {
             generatedAt,
             source,
             rules: listed,
