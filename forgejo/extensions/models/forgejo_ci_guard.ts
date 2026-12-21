@@ -6,7 +6,8 @@
  * Busy guard contract (see the `@dmc/patch` README, "Busy guards"):
  *
  * - `busy({ host, drained? })` reads the token owner's waiting and running jobs
- *   with the pool's labels (GET /user/actions/runners/jobs). Busy while one
+ *   (GET /user/actions/runners/jobs) and keeps those that run on one of the
+ *   pool's labels. Busy while one
  *   runs. With `drained: true` it also reads the owner's runners (GET
  *   /user/actions/runners) and says busy while a pool runner is idle or
  *   offline, because such a runner could still take a job: a drain takes a
@@ -92,7 +93,7 @@ const BusyArgs = z.object({
     "bootc",
     "bootc-root",
   ]).describe(
-    "The runs-on label names of the pool's jobs (without :host); Forgejo filters the jobs by them",
+    "The runs-on label names of the pool's jobs (without :host); a job with any one of them is a pool job",
   ),
   runnerPrefix: z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,30}$/).default(
     "runner-",
@@ -145,6 +146,7 @@ const DrainRecord = z.object({
 export const ApiJob = z.object({
   id: z.number(),
   name: z.string().optional(),
+  runs_on: z.array(z.string()).nullable().optional(),
   status: z.string(),
 }).passthrough();
 export type ApiJobT = z.infer<typeof ApiJob>;
@@ -164,19 +166,27 @@ function log(ctx: Ctx, msg: string, props: Record<string, unknown>): void {
   l?.info?.(msg, props);
 }
 
-/** The token owner's waiting and running jobs with these labels. */
+/** True when the job runs on one of these labels. */
+export function onPool(job: ApiJobT, labels: string[]): boolean {
+  return (job.runs_on ?? []).some((l) => labels.includes(l));
+}
+
+/** The token owner's waiting and running jobs that run on one of these
+ *  labels. The filter is ours: Forgejo's `labels=` keeps only the jobs that
+ *  have every label given (`ItRunsOn` is a subset test), so `bootc,bootc-root`
+ *  would match no job of a pool whose jobs use one label each. */
 export async function listJobs(
   c: ForgejoClient,
   labels: string[],
 ): Promise<ApiJobT[]> {
-  const path = `/user/actions/runners/jobs?labels=${
-    encodeURIComponent(labels.join(","))
-  }`;
-  const a = await c.expect({ method: "GET", path }, [200]);
+  const a = await c.expect({
+    method: "GET",
+    path: "/user/actions/runners/jobs",
+  }, [200]);
   // Forgejo 16 answers null when there is no job.
   if (a.body === null) return [];
   if (!Array.isArray(a.body)) throw new Error("jobs: the answer is not a list");
-  return a.body.map((j) => ApiJob.parse(j));
+  return a.body.map((j) => ApiJob.parse(j)).filter((j) => onPool(j, labels));
 }
 
 /** The token owner's runners, all pages. */
@@ -250,6 +260,11 @@ export function drainState(stdout: string): boolean | null {
 }
 
 async function busy(args: BusyArgsT, ctx: Ctx, fetcher?: Fetcher) {
+  log(ctx, "CI guard for {host}: reading jobs on {labels}{runners}", {
+    host: args.host,
+    labels: args.labels.join(", "),
+    runners: args.drained ? " and the pool's runners" : "",
+  });
   const c = new ForgejoClient(ctx.globalArgs, fetcher);
   const jobs = await listJobs(c, args.labels);
   const runners = args.drained ? await listRunners(c) : null;
@@ -281,6 +296,11 @@ async function drainRequest(
       `${action}: context.runModel is not available in this execution`,
     );
   }
+  log(ctx, "runner pool {action} for {host}: exec on {model}", {
+    action,
+    host: args.host,
+    model: g.drainModel,
+  });
   const res = await ctx.runModel({
     definition: g.drainModel,
     method: "exec",
@@ -299,7 +319,7 @@ async function drainRequest(
     );
   }
   const all = (res.resources ?? []).map((r) => r.attributes ?? {});
-  const run = all.find((a) => a.host === g.drainHost) ?? all[0] ?? {};
+  const run = all.find((a) => a.host === g.drainHost) ?? {};
   const stdout = typeof run.stdout === "string" ? run.stdout : "";
   const state = drainState(stdout);
   const want = action === "drain";
@@ -354,12 +374,14 @@ export const model = {
     "valid-connection": {
       description: "apiUrl is an https base URL with no path or credentials",
       labels: ["policy"],
+      appliesTo: ["busy", "drain"],
       execute: (context: { globalArgs: ForgejoConnection }) =>
         Promise.resolve(validateConnection(context.globalArgs)),
     },
     "token-accepted": {
       description: "Forgejo accepts the token (GET /user)",
       labels: ["live"],
+      appliesTo: ["busy", "drain"],
       execute: async (context: { globalArgs: ForgejoConnection }) => {
         const g = context.globalArgs;
         if (hasUnresolvedConnection(g)) return { pass: true };

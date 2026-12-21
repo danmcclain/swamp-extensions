@@ -287,16 +287,24 @@ server, the hypervisor of the runners) waits for them. With `drain` it stops the
 pool from starting jobs; new jobs wait in Forgejo's queue and run after
 `resume`.
 
-| Method   | What it does                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `busy`   | Reads the token owner's waiting and running jobs with the pool's `labels` (default `bootc`, `bootc-root`; `GET /user/actions/runners/jobs`). Busy while one runs. With `drained: true` (set by `@dmc/patch` after a drain) it also reads the owner's runners (`GET /user/actions/runners`) and is busy while a pool runner (`runnerPrefix` + digits, default `runner-`) is idle or offline, because it could still take a job. Read-only. |
-| `drain`  | Runs `exec` with the command `drain` on `drainModel` (an `@swamp/ssh` definition) on `drainHost`, both from the definition's global arguments (the call takes `host` only, as `@dmc/patch` makes it). Fails unless the output ends with `result: drained`. Does not use the Forgejo token.                                                                                                                                                |
-| `resume` | The same with `resume`; fails unless the output ends with `result: not-drained`. Safe when the pool is not drained.                                                                                                                                                                                                                                                                                                                       |
+| Method   | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `busy`   | Reads the token owner's waiting and running jobs (`GET /user/actions/runners/jobs`) and keeps those that run on any one of the pool's `labels` (default `bootc`, `bootc-root`). Busy while one runs. With `drained: true` (set by `@dmc/patch` after a drain) it also reads the owner's runners (`GET /user/actions/runners`) and is busy while a pool runner (`runnerPrefix` + digits, default `runner-`) is idle or offline, because it could still take a job. Read-only. |
+| `drain`  | Runs `exec` with the command `drain` on `drainModel` (an `@swamp/ssh` definition) on `drainHost`, both from the definition's global arguments (the call takes `host` only, as `@dmc/patch` makes it). Fails unless the output ends with `result: drained`. Does not use the Forgejo token.                                                                                                                                                                                   |
+| `resume` | The same with `resume`; fails unless the output ends with `result: not-drained`. Safe when the pool is not drained.                                                                                                                                                                                                                                                                                                                                                          |
 
 `host` is the machine `@dmc/patch` is about to change. It names the data
 (`ci-busy-{host}`, `ci-drain-{host}`, `ci-resume-{host}`); the answer is the
 same for every host. Every failure throws, and `@dmc/patch` counts a failed
 guard as busy.
+
+The label filter is the type's, not Forgejo's: Forgejo's `labels=` query keeps
+only the jobs that have every label given, so a pool whose jobs use one label
+each would show no job.
+
+The checks (`valid-connection`, `token-accepted`) run before `busy` and `drain`,
+not before `resume`. A token that Forgejo refuses stops a drain before it
+starts, and does not keep a drained pool from resuming.
 
 The command behind `drainModel` is yours: it must stop and start the pool and
 print `result: drained` or `result: not-drained` last. A forced command in

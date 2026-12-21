@@ -14,11 +14,11 @@ published before the monorepo, or from a squashed branch).
 On a branch as version 2026.12.20.1, not published yet:
 
 New type @dmc/forgejo/ci-guard, a busy guard for @dmc/patch: `busy` is busy
-while Forgejo Actions jobs with the pool's labels run, and after a drain while a
-pool runner could still take a job (read-only, a read:user token of the account
-that owns the runners). `drain` and `resume` run `exec` on an ssh behavior you
-name and check its `result: drained` / `result: not-drained` line. The other
-types do not change.
+while Forgejo Actions jobs on any one of the pool's labels run, and after a
+drain while a pool runner could still take a job (read-only, a read:user token
+of the account that owns the runners). `drain` and `resume` run `exec` on an ssh
+behavior you name and check its `result: drained` / `result: not-drained` line.
+The other types do not change.
 
 ## 2026.12.11.1 (2026-12-12)
 

@@ -118,11 +118,27 @@ Deno.test("drainState: reads only the last line", () => {
 
 // ---------------------------------------------------------------- busy
 
-Deno.test("busy: reads the jobs with the labels, writes ci-busy-{host}, never reads runners undrained", async () => {
+/** Forgejo v16 `ItRunsOn`: a job matches `labels=` only when it has every
+ *  label given. The fake applies it, so a test fails if the guard sends it. */
+function forgejoLabelFilter(url: URL, jobs: { runs_on?: string[] }[]) {
+  const q = url.searchParams.get("labels");
+  if (q === null) return jobs;
+  const want = q.split(",");
+  return jobs.filter((j) => want.every((l) => (j.runs_on ?? []).includes(l)));
+}
+
+Deno.test("busy: a job on any one pool label counts; other jobs do not", async () => {
+  const jobs = [
+    { id: 1, name: "user", runs_on: ["bootc"], status: "running" },
+    { id: 2, name: "root", runs_on: ["bootc-root"], status: "running" },
+    { id: 3, name: "elsewhere", runs_on: ["docker"], status: "running" },
+    { id: 4, name: "none", runs_on: null, status: "running" },
+    { id: 5, name: "queued", runs_on: ["bootc"], status: "waiting" },
+  ];
   const fj = fakeForgejo({
-    [JOBS]: () => ({
+    [JOBS]: (u) => ({
       status: 200,
-      body: [{ id: 9, name: "test", status: "running" }],
+      body: forgejoLabelFilter(u, jobs as { runs_on?: string[] }[]),
     }),
   });
   const { context, getWrittenResources } = setup();
@@ -130,7 +146,31 @@ Deno.test("busy: reads the jobs with the labels, writes ci-busy-{host}, never re
     { host: "hv1", _fetch: fj.fetcher } as never,
     context,
   );
-  assertEquals(fj.calls, [`${JOBS}?labels=bootc%2Cbootc-root`]);
+  const d = getWrittenResources()[0].data as {
+    busy: boolean;
+    running: number;
+    waiting: number;
+    items: string[];
+  };
+  assertEquals(d.busy, true);
+  assertEquals(d.running, 2);
+  assertEquals(d.waiting, 1);
+  assertEquals(d.items, ["job 1 user", "job 2 root"]);
+});
+
+Deno.test("busy: reads the jobs, writes ci-busy-{host}, never reads runners undrained", async () => {
+  const fj = fakeForgejo({
+    [JOBS]: () => ({
+      status: 200,
+      body: [{ id: 9, name: "test", runs_on: ["bootc"], status: "running" }],
+    }),
+  });
+  const { context, getWrittenResources } = setup();
+  await model.methods.busy.execute(
+    { host: "hv1", _fetch: fj.fetcher } as never,
+    context,
+  );
+  assertEquals(fj.calls, [JOBS]);
   const [r] = getWrittenResources();
   assertEquals(r.specName, "ciBusy");
   assertEquals(r.name, "ci-busy-hv1");
@@ -310,4 +350,27 @@ Deno.test("drain: the call takes only host, as @dmc/patch calls it", () => {
   assertEquals(model.methods.resume.arguments.parse({ host: "hv1" }), {
     host: "hv1",
   });
+});
+
+Deno.test("checks: run before busy and drain, never before resume (a bad token must not keep the pool drained)", () => {
+  for (const name of ["valid-connection", "token-accepted"] as const) {
+    assertEquals(model.checks[name].appliesTo, ["busy", "drain"]);
+  }
+});
+
+Deno.test("drain: output of another host is not read", async () => {
+  const run: Ctx["runModel"] = () =>
+    Promise.resolve({
+      ok: true,
+      resources: [{
+        attributes: { host: "other", stdout: "result: drained" },
+      }],
+    });
+  const { context, getWrittenResources } = setup(run);
+  await assertRejects(
+    () => model.methods.drain.execute(DRAIN as never, context),
+    Error,
+    "did not report drained",
+  );
+  assertEquals(getWrittenResources().length, 0);
 });
