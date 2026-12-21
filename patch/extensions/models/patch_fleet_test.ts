@@ -147,7 +147,9 @@ const PRIV_HEALTH_OK = {
 const fakeDefinitions = {
   findByNameGlobal: (_name: string) => {
     const raw = Deno.env.get("FAKE_SWAMP_MODEL_GET");
-    if ((Deno.env.get("FAKE_SWAMP_GET_RC") ?? "0") !== "0" || raw === undefined) {
+    if (
+      (Deno.env.get("FAKE_SWAMP_GET_RC") ?? "0") !== "0" || raw === undefined
+    ) {
       return Promise.resolve(null);
     }
     let parsed: { globalArguments?: Record<string, unknown> };
@@ -288,7 +290,9 @@ function mkCtx(
   const calls: RunModelCall[] = [];
   const readModelData = (modelName: string, specName?: string) => {
     if (modelName === "fleet") {
-      throw new Error("readModelData must not be used for the model's own data");
+      throw new Error(
+        "readModelData must not be used for the model's own data",
+      );
     }
     // Latest version of each name: the last record stored under it.
     const latest = new Map<string, OtherRecord>();
@@ -330,7 +334,9 @@ function mkCtx(
       byId(type, modelId);
       const rec = records.find((r) => r.row.name === name);
       return Promise.resolve(
-        rec ? new TextEncoder().encode(JSON.stringify(rec.row.attributes)) : null,
+        rec
+          ? new TextEncoder().encode(JSON.stringify(rec.row.attributes))
+          : null,
       );
     },
   };
@@ -596,7 +602,9 @@ Deno.test("schema: source is pluggable — any updater type/model is accepted, t
 Deno.test("schema: docker decoration defaults healthExpectStatus to 200", () => {
   const m = parseMachine({ host: "d", docker: { service: "web" } });
   assertEquals(m.docker?.healthExpectStatus, 200);
-  assertThrows(() => parseMachine({ host: "d", docker: { healthUrl: "nope" } }));
+  assertThrows(() =>
+    parseMachine({ host: "d", docker: { healthUrl: "nope" } })
+  );
 });
 
 Deno.test("schema: sshModel is required and non-empty", () => {
@@ -812,7 +820,10 @@ Deno.test("appSource prefers source, falls back to legacy proxmox, else null", (
     }),
     "new",
   );
-  assertEquals(fleet.appSource({ host: "a", proxmox: { model: "old" } }), "old");
+  assertEquals(
+    fleet.appSource({ host: "a", proxmox: { model: "old" } }),
+    "old",
+  );
   assertEquals(fleet.appSource({ host: "a" }), null);
   // A ct alone (plain CT) has no app source.
   assertEquals(
@@ -977,11 +988,14 @@ Deno.test("runScript parses per-host artifacts and keeps partial results on fail
     }),
     FAKE_SWAMP_SCRIPT_RC: "1", // the method fails when any host fails
   }, async () => {
-    assertEquals(await fleet.runScript("ssh", ["a", "b", "c"], "true", 5, CLI), [
-      { host: "a", stdout: "out-a", exitCode: 0 },
-      { host: "b", stdout: "out-b", exitCode: 2 },
-      { host: "c", stdout: "", exitCode: -1 },
-    ]);
+    assertEquals(
+      await fleet.runScript("ssh", ["a", "b", "c"], "true", 5, CLI),
+      [
+        { host: "a", stdout: "out-a", exitCode: 0 },
+        { host: "b", stdout: "out-b", exitCode: 2 },
+        { host: "c", stdout: "", exitCode: -1 },
+      ],
+    );
   });
 });
 
@@ -1036,7 +1050,10 @@ Deno.test("checkSwamp: keeps the artifacts of a failed call and reports stderr",
     FAKE_SWAMP_SCRIPT_1: scriptOut("a", "out-a"),
     FAKE_SWAMP_SCRIPT_RC: "1",
   }, async () => {
-    const res = await CLI.run("ssh", "script", { hosts: ["a"], script: "true" });
+    const res = await CLI.run("ssh", "script", {
+      hosts: ["a"],
+      script: "true",
+    });
     assertEquals(res.ok, false);
     assertEquals(res.artifacts, [{ host: "a", stdout: "out-a", exitCode: 0 }]);
   });
@@ -1087,36 +1104,78 @@ Deno.test("globalArguments: null when the model does not exist or there is no de
   await withFake({}, async () => {
     assertEquals(await CLI.globalArguments("gone"), null);
   });
-  await withFake({ FAKE_SWAMP_MODEL_GET: "{}", FAKE_SWAMP_GET_RC: "1" }, async () => {
-    assertEquals(await CLI.globalArguments("m"), null);
-  });
-  await withFake({ FAKE_SWAMP_MODEL_GET: JSON.stringify({ globalArguments: { a: 1 } }) }, async () => {
+  await withFake(
+    { FAKE_SWAMP_MODEL_GET: "{}", FAKE_SWAMP_GET_RC: "1" },
+    async () => {
+      assertEquals(await CLI.globalArguments("m"), null);
+    },
+  );
+  await withFake({
+    FAKE_SWAMP_MODEL_GET: JSON.stringify({ globalArguments: { a: 1 } }),
+  }, async () => {
     assertEquals(await CLI.globalArguments("m"), { a: 1 });
   });
   assertEquals(await fleet.methodSwamp({}).globalArguments("m"), null);
-  assertEquals(await fleet.checkSwamp({ repoDir: "/r" }).globalArguments("m"), null);
+  assertEquals(
+    await fleet.checkSwamp({ repoDir: "/r" }).globalArguments("m"),
+    null,
+  );
 });
 
 Deno.test("runScript: a failed call recovers fresh runResult records of the requested hosts and ignores a stale one", async () => {
   const stale = "2020-01-01T00:00:00.000Z";
   const fresh = () => new Date(Date.now() + 1000).toISOString();
   const records = [
-    { name: "run-script-a", attributes: { host: "a", stdout: "out-a", exitCode: 0, startedAt: fresh() } },
-    { name: "run-script-b", attributes: { host: "b", stdout: "out-b", exitCode: 2, startedAt: fresh() } },
+    {
+      name: "run-script-a",
+      attributes: {
+        host: "a",
+        stdout: "out-a",
+        exitCode: 0,
+        startedAt: fresh(),
+      },
+    },
+    {
+      name: "run-script-b",
+      attributes: {
+        host: "b",
+        stdout: "out-b",
+        exitCode: 2,
+        startedAt: fresh(),
+      },
+    },
     // stale: from an earlier run
-    { name: "run-script-c", attributes: { host: "c", stdout: "old", exitCode: 0, startedAt: stale } },
+    {
+      name: "run-script-c",
+      attributes: { host: "c", stdout: "old", exitCode: 0, startedAt: stale },
+    },
     // not requested
-    { name: "run-script-z", attributes: { host: "z", stdout: "z", exitCode: 0, startedAt: fresh() } },
+    {
+      name: "run-script-z",
+      attributes: { host: "z", stdout: "z", exitCode: 0, startedAt: fresh() },
+    },
     // another method
-    { name: "run-exec-a", attributes: { host: "a", stdout: "x", exitCode: 0, startedAt: fresh() } },
+    {
+      name: "run-exec-a",
+      attributes: { host: "a", stdout: "x", exitCode: 0, startedAt: fresh() },
+    },
   ];
-  const s = stubSwamp([{ ok: false, error: "script failed on 1/3 host(s): b (exit 2)" }], {
+  const s = stubSwamp([{
+    ok: false,
+    error: "script failed on 1/3 host(s): b (exit 2)",
+  }], {
     readData: (model, spec) => {
       assertEquals([model, spec], ["ssh", "runResult"]);
       return Promise.resolve(records);
     },
   });
-  const res = await fleet.runScriptOutcome("ssh", ["a", "b", "c"], "true", 5, s.api);
+  const res = await fleet.runScriptOutcome(
+    "ssh",
+    ["a", "b", "c"],
+    "true",
+    5,
+    s.api,
+  );
   assertEquals(res.ok, false);
   assertEquals(res.runs, [
     { host: "a", stdout: "out-a", exitCode: 0 },
@@ -1239,14 +1298,22 @@ Deno.test("runScript through runModel: a partial failure keeps the hosts the ssh
         model: "ssh",
         spec: "runResult",
         name: "run-script-c",
-        attributes: { host: "c", stdout: "old", exitCode: 0, startedAt: "2020-01-01T00:00:00.000Z" },
+        attributes: {
+          host: "c",
+          stdout: "old",
+          exitCode: 0,
+          startedAt: "2020-01-01T00:00:00.000Z",
+        },
       }],
     });
     const swamp = fleet.methodSwamp(t.ctx);
-    assertEquals(await fleet.runScript("ssh", ["a", "b", "c"], "true", 5, swamp), [
-      { host: "a", stdout: "out-a", exitCode: 0 },
-      { host: "b", stdout: "", exitCode: 1 },
-    ]);
+    assertEquals(
+      await fleet.runScript("ssh", ["a", "b", "c"], "true", 5, swamp),
+      [
+        { host: "a", stdout: "out-a", exitCode: 0 },
+        { host: "b", stdout: "", exitCode: 1 },
+      ],
+    );
   });
 });
 
@@ -1332,13 +1399,18 @@ Deno.test("evalHealth: http check passes on the expected status and fails otherw
 Deno.test("evalHealth: http check honours expectStatus and a custom label", async () => {
   const server = startServer(() => 204);
   try {
-    const res = await fleet.evalHealth({ host: "a" }, [{
-      type: "http",
-      label: "my app",
-      url: server.url,
-      expectStatus: 204,
-      timeoutSec: 5,
-    }], "ssh", CLI);
+    const res = await fleet.evalHealth(
+      { host: "a" },
+      [{
+        type: "http",
+        label: "my app",
+        url: server.url,
+        expectStatus: 204,
+        timeoutSec: 5,
+      }],
+      "ssh",
+      CLI,
+    );
     assertEquals(res.healthy, true);
     assertEquals(res.results[0].label, "my app");
   } finally {
@@ -1347,22 +1419,37 @@ Deno.test("evalHealth: http check honours expectStatus and a custom label", asyn
 });
 
 Deno.test("evalHealth: an unreachable http endpoint is unhealthy, not an exception", async () => {
-  const res = await fleet.evalHealth({ host: "a" }, [{
-    type: "http",
-    url: "http://127.0.0.1:1/",
-    expectStatus: 200,
-    timeoutSec: 5,
-  }], "ssh", CLI);
+  const res = await fleet.evalHealth(
+    { host: "a" },
+    [{
+      type: "http",
+      url: "http://127.0.0.1:1/",
+      expectStatus: 200,
+      timeoutSec: 5,
+    }],
+    "ssh",
+    CLI,
+  );
   assertEquals(res.healthy, false);
   assertMatch(res.results[0].detail, /^fetch failed: /);
 });
 
 Deno.test("evalHealth: service and command checks run in ONE batch on the machine's transport", async () => {
   await withCallLog({ FAKE_SWAMP_HC: hcOut("a", 0, 0) }, async (calls) => {
-    const res = await fleet.evalHealth({ host: "a" }, [
-      { type: "service", name: "nginx" },
-      { type: "command", privileged: false, run: "test -f /ok", timeoutSec: 5 },
-    ], "ssh", CLI);
+    const res = await fleet.evalHealth(
+      { host: "a" },
+      [
+        { type: "service", name: "nginx" },
+        {
+          type: "command",
+          privileged: false,
+          run: "test -f /ok",
+          timeoutSec: 5,
+        },
+      ],
+      "ssh",
+      CLI,
+    );
     assertEquals(res.healthy, true);
     assertEquals(res.results, [
       { label: "service nginx active", ok: true, detail: "active" },
@@ -1379,10 +1466,15 @@ Deno.test("evalHealth: service and command checks run in ONE batch on the machin
     assertEquals(all[0].includes("rc-service"), false);
   });
   await withFake({ FAKE_SWAMP_HC: hcOut("a", 1, 1) }, async () => {
-    const res = await fleet.evalHealth({ host: "a" }, [
-      { type: "service", name: "nginx", label: "web" },
-      { type: "command", privileged: false, run: "false", timeoutSec: 5 },
-    ], "ssh", CLI);
+    const res = await fleet.evalHealth(
+      { host: "a" },
+      [
+        { type: "service", name: "nginx", label: "web" },
+        { type: "command", privileged: false, run: "false", timeoutSec: 5 },
+      ],
+      "ssh",
+      CLI,
+    );
     assertEquals(res.healthy, false);
     assertEquals(res.results[0], {
       label: "web",
@@ -1398,11 +1490,16 @@ Deno.test("evalHealth: each check gets its own rc, and a missing marker is 'no r
   await withFake({
     FAKE_SWAMP_HC: scriptOut("a", "@@PATCH-HC 0 rc=0\n@@PATCH-HC 2 rc=4\n"),
   }, async () => {
-    const res = await fleet.evalHealth({ host: "a" }, [
-      { type: "service", name: "one" },
-      { type: "command", privileged: false, run: "two", timeoutSec: 5 },
-      { type: "command", privileged: false, run: "three", timeoutSec: 5 },
-    ], "ssh", CLI);
+    const res = await fleet.evalHealth(
+      { host: "a" },
+      [
+        { type: "service", name: "one" },
+        { type: "command", privileged: false, run: "two", timeoutSec: 5 },
+        { type: "command", privileged: false, run: "three", timeoutSec: 5 },
+      ],
+      "ssh",
+      CLI,
+    );
     assertEquals(res.results.map((r) => [r.ok, r.detail]), [
       [true, "active"],
       [false, "no result"],
@@ -1435,7 +1532,12 @@ Deno.test("evalHealth: a transport failure of the batch is an exception (callers
   await withFake({ FAKE_SWAMP_HC: "", FAKE_SWAMP_HC_RC: "1" }, async () => {
     await assertRejects(
       () =>
-        fleet.evalHealth({ host: "a" }, [{ type: "service", name: "x" }], "ssh", CLI),
+        fleet.evalHealth(
+          { host: "a" },
+          [{ type: "service", name: "x" }],
+          "ssh",
+          CLI,
+        ),
       Error,
       "ssh script failed",
     );
@@ -1471,9 +1573,11 @@ Deno.test("healthBatchScript: a bare exit in a check does not hide the next chec
 
 Deno.test("parseHealthBatch: reads only whole marker lines", () => {
   assertEquals(
-    [...fleet.parseHealthBatch(
-      "x @@PATCH-HC 9 rc=0\n@@PATCH-HC 1 rc=2\n@@PATCH-HC 0 rc=0  \n",
-    ).entries()],
+    [
+      ...fleet.parseHealthBatch(
+        "x @@PATCH-HC 9 rc=0\n@@PATCH-HC 1 rc=2\n@@PATCH-HC 0 rc=0  \n",
+      ).entries(),
+    ],
     [[1, 2], [0, 0]],
   );
 });
@@ -1482,15 +1586,20 @@ Deno.test("evalHealth: every check must pass", async () => {
   const server = startServer(() => 200);
   try {
     await withFake({ FAKE_SWAMP_HC: hcOut("a", 1) }, async () => {
-      const res = await fleet.evalHealth({ host: "a" }, [
-        {
-          type: "http",
-          url: server.url,
-          expectStatus: 200,
-          timeoutSec: 5,
-        },
-        { type: "service", name: "db" },
-      ], "ssh", CLI);
+      const res = await fleet.evalHealth(
+        { host: "a" },
+        [
+          {
+            type: "http",
+            url: server.url,
+            expectStatus: 200,
+            timeoutSec: 5,
+          },
+          { type: "service", name: "db" },
+        ],
+        "ssh",
+        CLI,
+      );
       assertEquals(res.healthy, false);
       assertEquals(res.results.map((r) => r.ok), [true, false]);
     });
@@ -1502,9 +1611,14 @@ Deno.test("evalHealth: every check must pass", async () => {
 Deno.test("evalHealth: a long command is labelled with its first 40 characters", async () => {
   await withFake({ FAKE_SWAMP_HC: hcOut("a", 0) }, async () => {
     const run = "x".repeat(60);
-    const res = await fleet.evalHealth({ host: "a" }, [
-      { type: "command", privileged: false, run, timeoutSec: 5 },
-    ], "ssh", CLI);
+    const res = await fleet.evalHealth(
+      { host: "a" },
+      [
+        { type: "command", privileged: false, run, timeoutSec: 5 },
+      ],
+      "ssh",
+      CLI,
+    );
     assertEquals(res.results[0].label, `command: ${"x".repeat(40)}`);
   });
 });
@@ -1631,7 +1745,10 @@ Deno.test("scan: a CT without an unsafe.pctExec record is never reached through 
   await withCallLog({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "ct1" }]),
     FAKE_SWAMP_SCRIPT_1: scriptOut("ct1", "nothing\n", 0),
-    FAKE_SWAMP_PCT: scriptOut("pve", ctSection(200, collectorStdout({ hostname: "ct1" }))),
+    FAKE_SWAMP_PCT: scriptOut(
+      "pve",
+      ctSection(200, collectorStdout({ hostname: "ct1" })),
+    ),
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
@@ -1667,17 +1784,28 @@ Deno.test("scan: the scanned hosts keep their own record each", async () => {
 
 Deno.test("scan: ONE ssh script call collects every ssh host", async () => {
   await withCallLog({
-    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "a" }, { name: "b" }, { name: "c" }]),
+    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "a" }, { name: "b" }, {
+      name: "c",
+    }]),
     FAKE_SWAMP_SCRIPT_1: JSON.stringify({
       dataArtifacts: [
-        { attributes: { host: "a", stdout: collectorStdout({ hostname: "a" }), exitCode: 0 } },
+        {
+          attributes: {
+            host: "a",
+            stdout: collectorStdout({ hostname: "a" }),
+            exitCode: 0,
+          },
+        },
         { attributes: { host: "b", stdout: "no marker", exitCode: 1 } },
       ],
     }),
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
-      machines: [{ host: "a" }, { host: "b" }, { host: "c" }, { host: "d", os: false }],
+      machines: [{ host: "a" }, { host: "b" }, { host: "c" }, {
+        host: "d",
+        os: false,
+      }],
     });
     await model.methods.scan.execute({}, t.ctx);
     const all = await calls();
@@ -1696,10 +1824,18 @@ Deno.test("scan: ONE ssh script call collects every ssh host", async () => {
 
 Deno.test("scan: a partial ssh failure keeps the hosts that ran (recovered from runResult records)", async () => {
   await withFake({
-    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "a" }, { name: "b" }, { name: "c" }]),
+    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "a" }, { name: "b" }, {
+      name: "c",
+    }]),
     FAKE_SWAMP_SCRIPT_1: JSON.stringify({
       dataArtifacts: [
-        { attributes: { host: "a", stdout: collectorStdout({ hostname: "a" }), exitCode: 0 } },
+        {
+          attributes: {
+            host: "a",
+            stdout: collectorStdout({ hostname: "a" }),
+            exitCode: 0,
+          },
+        },
         { attributes: { host: "b", stdout: "", exitCode: 255 } },
       ],
     }),
@@ -1783,7 +1919,9 @@ const PCT_FLEET = {
 
 Deno.test("scan: the pct path is grouped per node: one call per node, sections parsed per CT", async () => {
   await withFake({
-    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "pve" }, { name: "pve2" }]),
+    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "pve" }, {
+      name: "pve2",
+    }]),
     FAKE_SWAMP_PCT: twoNodePct(),
   }, async () => {
     const t = mkCtx(PCT_FLEET);
@@ -1796,7 +1934,10 @@ Deno.test("scan: the pct path is grouped per node: one call per node, sections p
     assertStringIncludes(pveScript, "@@PATCH-CT 200 BEGIN");
     assertStringIncludes(pveScript, "@@PATCH-CT 201 BEGIN");
     // The collector is sent once per node, not once per CT.
-    assertEquals(pveScript.split(fleet.utf8b64(fleet.COLLECTOR_SCRIPT)).length, 2);
+    assertEquals(
+      pveScript.split(fleet.utf8b64(fleet.COLLECTOR_SCRIPT)).length,
+      2,
+    );
     const inv = Object.fromEntries(
       t.written("inventory").map((r) => [r.name, r.data]),
     );
@@ -1810,15 +1951,21 @@ Deno.test("scan: the pct path is grouped per node: one call per node, sections p
 
 Deno.test("scan: a failing node does not affect the other node or the ssh hosts", async () => {
   await withFake({
-    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "pve" }, { name: "pve2" }, { name: "web1" }]),
+    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "pve" }, {
+      name: "pve2",
+    }, { name: "web1" }]),
     FAKE_SWAMP_PCT: twoNodePct(),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("web1", collectorStdout({ hostname: "web1" })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "web1",
+      collectorStdout({ hostname: "web1" }),
+    ),
   }, async () => {
     const t = mkCtx({
       ...PCT_FLEET,
       machines: [...PCT_FLEET.machines, { host: "web1" }],
     });
-    const base = (t.ctx as { runModel: (o: unknown) => Promise<unknown> }).runModel;
+    const base =
+      (t.ctx as { runModel: (o: unknown) => Promise<unknown> }).runModel;
     // The node "pve" is down: its call fails with no result.
     const runModel = (o: { arguments?: { hosts?: string[] } }) =>
       o.arguments?.hosts?.[0] === "pve"
@@ -1827,11 +1974,17 @@ Deno.test("scan: a failing node does not affect the other node or the ssh hosts"
           error: { message: "script failed on 1/1 host(s): pve (exit 255)" },
         })
         : base(o);
-    await model.methods.scan.execute({}, { ...(t.ctx as object), runModel } as never);
+    await model.methods.scan.execute(
+      {},
+      { ...(t.ctx as object), runModel } as never,
+    );
     const inv = Object.fromEntries(
       t.written("inventory").map((r) => [r.name, r.data]),
     );
-    assertStringIncludes(String(inv.ct1.error), "pct: ssh script failed: script failed on 1/1 host(s): pve");
+    assertStringIncludes(
+      String(inv.ct1.error),
+      "pct: ssh script failed: script failed on 1/1 host(s): pve",
+    );
     assertStringIncludes(String(inv.ct2.error), "pct: ssh script failed");
     assertEquals(inv.ct3.reachMethod, "pct");
     assertEquals(inv.web1.reachMethod, "ssh");
@@ -1844,7 +1997,9 @@ Deno.test("scan: call budget for 10 machines (3 CTs on 2 nodes, 4 app sources, s
     ...["h1", "h2", "h3", "h4", "h5", "h6", "h7"].map((host, i) => ({
       host,
       health,
-      ...(i < 3 ? { source: { type: "community-script", model: `app-${host}` } } : {}),
+      ...(i < 3
+        ? { source: { type: "community-script", model: `app-${host}` } }
+        : {}),
     })),
     {
       host: "ct1",
@@ -1872,7 +2027,9 @@ Deno.test("scan: call budget for 10 machines (3 CTs on 2 nodes, 4 app sources, s
   await withCallLog({
     FAKE_SWAMP_MODEL_GET: sshDefinition(
       "ops",
-      ["h1", "h2", "h3", "h4", "h5", "h6", "h7", "pve", "pve2"].map((name) => ({ name })),
+      ["h1", "h2", "h3", "h4", "h5", "h6", "h7", "pve", "pve2"].map((name) => ({
+        name,
+      })),
     ),
     FAKE_SWAMP_SCRIPT_1: scriptOut("h1", collectorStdout({ hostname: "h1" })),
     FAKE_SWAMP_PCT: twoNodePct(),
@@ -1884,10 +2041,22 @@ Deno.test("scan: call budget for 10 machines (3 CTs on 2 nodes, 4 app sources, s
     assert(all.length <= 1 + 2 + 10 + 4, `${all.length} calls`);
     assertEquals(all.length, 17);
     const scripts = t.calls.filter((c) => c.method === "script");
-    const pct = scripts.filter((c) => String(c.arguments?.script).includes("@@PATCH-CT"));
-    const collector = scripts.filter((c) => c.arguments?.script === fleet.COLLECTOR_SCRIPT);
+    const pct = scripts.filter((c) =>
+      String(c.arguments?.script).includes("@@PATCH-CT")
+    );
+    const collector = scripts.filter((c) =>
+      c.arguments?.script === fleet.COLLECTOR_SCRIPT
+    );
     assertEquals(collector.length, 1);
-    assertEquals(collector[0].arguments?.hosts, ["h1", "h2", "h3", "h4", "h5", "h6", "h7"]);
+    assertEquals(collector[0].arguments?.hosts, [
+      "h1",
+      "h2",
+      "h3",
+      "h4",
+      "h5",
+      "h6",
+      "h7",
+    ]);
     assertEquals(pct.length, 2);
     assertEquals(scripts.length - collector.length - pct.length, 10); // one health batch each
     assertEquals(t.calls.filter((c) => c.method === "checkUpdate").length, 4);
@@ -1899,7 +2068,9 @@ Deno.test("scan: call budget for 10 machines (3 CTs on 2 nodes, 4 app sources, s
 Deno.test("scan: when swamp's model-call cap is reached, ONE warn names the cap and the machine count", async () => {
   const health = [{ type: "service", name: "sshd" }];
   await withFake({
-    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "a" }, { name: "b" }, { name: "c" }]),
+    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "a" }, { name: "b" }, {
+      name: "c",
+    }]),
     FAKE_SWAMP_SCRIPT_1: scriptOut("a", collectorStdout({ hostname: "a" })),
     FAKE_SWAMP_HC: hcOut("a", 0),
   }, async () => {
@@ -1943,7 +2114,10 @@ Deno.test("ctBatchScript: one collector copy, each CT delimited, pct exec reads 
     script,
     `pct exec 201 -- bash -c "echo '\${PATCH_COLLECTOR}' | base64 -d | bash" </dev/null`,
   );
-  assertStringIncludes(script, "printf '\\n@@PATCH-CT %s END rc=%s\\n' 201 \"$?\"");
+  assertStringIncludes(
+    script,
+    "printf '\\n@@PATCH-CT %s END rc=%s\\n' 201 \"$?\"",
+  );
 });
 
 Deno.test("import: seeds a machines block from the ssh host list and Proxmox guests", async () => {
@@ -1958,9 +2132,21 @@ Deno.test("import: seeds a machines block from the ssh host list and Proxmox gue
       dataArtifacts: [{
         attributes: {
           guests: [
-            { type: "qemu", vmid: 100, name: "vm1", node: "pve", ip: "192.0.2.5" },
+            {
+              type: "qemu",
+              vmid: 100,
+              name: "vm1",
+              node: "pve",
+              ip: "192.0.2.5",
+            },
             { type: "lxc", vmid: 200, name: "ct1", node: "pve", ip: null },
-            { type: "lxc", vmid: 201, name: "ct2", node: "pve", ip: "192.0.2.9" },
+            {
+              type: "lxc",
+              vmid: 201,
+              name: "ct2",
+              node: "pve",
+              ip: "192.0.2.9",
+            },
             { type: "other", vmid: 1, name: "skip", node: "pve", ip: null },
           ],
         },
@@ -2014,7 +2200,9 @@ Deno.test("import: records a read failure in the YAML instead of throwing", asyn
 
 Deno.test("import: a failed listGuests is noted in the YAML, and the ssh hosts are still seeded", async () => {
   await withCallLog({
-    FAKE_SWAMP_MODEL_GET: JSON.stringify({ globalArguments: { hosts: [{ name: "web1" }] } }),
+    FAKE_SWAMP_MODEL_GET: JSON.stringify({
+      globalArguments: { hosts: [{ name: "web1" }] },
+    }),
     FAKE_SWAMP_GUESTS: "",
     FAKE_SWAMP_GUESTS_RC: "1",
   }, async (calls) => {
@@ -2023,7 +2211,10 @@ Deno.test("import: a failed listGuests is noted in the YAML, and the ssh hosts a
     const seed = t.one("seed");
     assertEquals(seed.machineCount, 1);
     // One model call (listGuests); the ssh host list is read from the definition.
-    assertEquals((await calls()).map((c) => c.split(" ").slice(0, 2).join(" ")), ["pve listGuests"]);
+    assertEquals(
+      (await calls()).map((c) => c.split(" ").slice(0, 2).join(" ")),
+      ["pve listGuests"],
+    );
     assertEquals(t.calls[0].arguments, undefined);
     assertStringIncludes(String(seed.yaml), "  - host: web1");
     assertEquals(String(seed.yaml).includes("Proxmox pve"), false); // no guests: no discovery block
@@ -2053,10 +2244,16 @@ Deno.test("safeUpdate: rejects a machine without a docker decoration", async () 
 });
 
 Deno.test("safeUpdate: no running containers is a skipped run", async () => {
-  await withFake({ FAKE_SWAMP_PS: execOut(""), FAKE_SWAMP_INSPECT_1: execOut("") }, async () => {
+  await withFake({
+    FAKE_SWAMP_PS: execOut(""),
+    FAKE_SWAMP_INSPECT_1: execOut(""),
+  }, async () => {
     const t = mkCtx({
       sshModel: "ssh",
-      machines: [{ host: "dock1", docker: { composePath: "/srv/app", service: "web" } }],
+      machines: [{
+        host: "dock1",
+        docker: { composePath: "/srv/app", service: "web" },
+      }],
     });
     await model.methods.safeUpdate.execute(
       model.methods.safeUpdate.arguments.parse({ host: "dock1" }),
@@ -2090,8 +2287,12 @@ Deno.test("safeUpdate: a changed image is diffed, recorded and retained as a rol
   try {
     await withFake({
       FAKE_SWAMP_PS: execOut("abc123\n"),
-      FAKE_SWAMP_INSPECT_1: execOut("abc123def456|nginx:1|sha256:aaaaaaaaaaaaaaaaaaaaaaaa|running|none\n"),
-      FAKE_SWAMP_INSPECT_2: execOut("abc123def456|nginx:1|sha256:bbbbbbbbbbbbbbbbbbbbbbbb|running|none\n"),
+      FAKE_SWAMP_INSPECT_1: execOut(
+        "abc123def456|nginx:1|sha256:aaaaaaaaaaaaaaaaaaaaaaaa|running|none\n",
+      ),
+      FAKE_SWAMP_INSPECT_2: execOut(
+        "abc123def456|nginx:1|sha256:bbbbbbbbbbbbbbbbbbbbbbbb|running|none\n",
+      ),
       FAKE_SWAMP_EXEC: execOut(""),
     }, async () => {
       const t = mkCtx({
@@ -2122,7 +2323,10 @@ Deno.test("safeUpdate: a changed image is diffed, recorded and retained as a rol
         to: "sha256:bbbbbbbbbbbbbbbbbbbbbbbb",
       }]);
       assertEquals(run.imagesChanged, 1);
-      assertEquals(t.written("run")[0].name.startsWith("run-docker-dock1-"), true);
+      assertEquals(
+        t.written("run")[0].name.startsWith("run-docker-dock1-"),
+        true,
+      );
       // The replaced image is retained, then retired by pruneImages later.
       const img = t.one("image");
       assertEquals(img.host, "dock1");
@@ -2147,8 +2351,12 @@ Deno.test("safeUpdate: an unchanged image is no-change and retains nothing", asy
   try {
     await withFake({
       FAKE_SWAMP_PS: execOut("abc123\n"),
-      FAKE_SWAMP_INSPECT_1: execOut("abc123def456|nginx:1|sha256:same|running|none\n"),
-      FAKE_SWAMP_INSPECT_2: execOut("abc123def456|nginx:1|sha256:same|running|none\n"),
+      FAKE_SWAMP_INSPECT_1: execOut(
+        "abc123def456|nginx:1|sha256:same|running|none\n",
+      ),
+      FAKE_SWAMP_INSPECT_2: execOut(
+        "abc123def456|nginx:1|sha256:same|running|none\n",
+      ),
       FAKE_SWAMP_EXEC: execOut(""),
     }, async () => {
       const t = mkCtx({
@@ -2174,8 +2382,12 @@ Deno.test("safeUpdate: an unhealthy service is rolled back; without rollback it 
   try {
     const env = {
       FAKE_SWAMP_PS: execOut("abc123\n"),
-      FAKE_SWAMP_INSPECT_1: execOut("abc123def456|nginx:1|sha256:1111111111111111111111111111111111111111111111111111111111111111|running|none\n"),
-      FAKE_SWAMP_INSPECT_2: execOut("abc123def456|nginx:1|sha256:2222222222222222222222222222222222222222222222222222222222222222|running|none\n"),
+      FAKE_SWAMP_INSPECT_1: execOut(
+        "abc123def456|nginx:1|sha256:1111111111111111111111111111111111111111111111111111111111111111|running|none\n",
+      ),
+      FAKE_SWAMP_INSPECT_2: execOut(
+        "abc123def456|nginx:1|sha256:2222222222222222222222222222222222222222222222222222222222222222|running|none\n",
+      ),
       FAKE_SWAMP_EXEC: execOut(""),
     };
     await withFake(env, async () => {
@@ -2469,7 +2681,9 @@ async function withCallLog<T>(
   env: Env,
   fn: (calls: () => Promise<string[]>) => Promise<T>,
 ): Promise<T> {
-  const file = `${Deno.env.get("TMPDIR") ?? "/tmp"}/fake-swamp-calls-${crypto.randomUUID()}`;
+  const file = `${
+    Deno.env.get("TMPDIR") ?? "/tmp"
+  }/fake-swamp-calls-${crypto.randomUUID()}`;
   const calls = async () => {
     try {
       return (await Deno.readTextFile(file)).split("\n").filter(Boolean);
@@ -2478,7 +2692,10 @@ async function withCallLog<T>(
     }
   };
   try {
-    return await withFake({ ...env, FAKE_SWAMP_CALL_LOG: file }, () => fn(calls));
+    return await withFake(
+      { ...env, FAKE_SWAMP_CALL_LOG: file },
+      () => fn(calls),
+    );
   } finally {
     await new Deno.Command("rm", { args: ["-f", file] }).output();
   }
@@ -2508,7 +2725,8 @@ function ctAppEnv(extra: Env = {}): Env {
   };
 }
 
-const appCalls = (all: string[]) => all.filter((c) => c.startsWith("app1 safeUpdate "));
+const appCalls = (all: string[]) =>
+  all.filter((c) => c.startsWith("app1 safeUpdate "));
 
 Deno.test("safeOsUpdate: a community-script CT takes ONE snapshot and passes snapshot:false to the source", async () => {
   const server = startServer(() => 200);
@@ -2525,7 +2743,9 @@ Deno.test("safeOsUpdate: a community-script CT takes ONE snapshot and passes sna
       assertEquals(app.length, 1);
       assertStringIncludes(app[0], "--input snapshot:json=false");
       // The model's own snapshot is the only one it asks for.
-      const snaps = all.filter((c) => c.includes("pct snapshot 200 preupdate-"));
+      const snaps = all.filter((c) =>
+        c.includes("pct snapshot 200 preupdate-")
+      );
       assertEquals(snaps.length, 1);
       const os = t.one("osUpdate");
       assertEquals(os.kind, "ct");
@@ -2573,7 +2793,10 @@ Deno.test("safeOsUpdate: a source failure that is not about the argument is NOT 
   const server = startServer(() => 200);
   try {
     await withCallLog(
-      ctAppEnv({ FAKE_SWAMP_APP_RC: "1", FAKE_SWAMP_APP_ERR: "update script exploded" }),
+      ctAppEnv({
+        FAKE_SWAMP_APP_RC: "1",
+        FAKE_SWAMP_APP_ERR: "update script exploded",
+      }),
       async (calls) => {
         const t = mkCtx(ctAppFleet(server.url));
         await model.methods.safeOsUpdate.execute(
@@ -2581,7 +2804,10 @@ Deno.test("safeOsUpdate: a source failure that is not about the argument is NOT 
           t.ctx,
         );
         assertEquals(appCalls(await calls()).length, 1);
-        assertStringIncludes(String(t.one("osUpdate").logs), "app app1: failed");
+        assertStringIncludes(
+          String(t.one("osUpdate").logs),
+          "app app1: failed",
+        );
         assertEquals(
           JSON.stringify(t.getLogsByLevel("warning")).includes(
             "does not support snapshot:false",
@@ -2614,7 +2840,10 @@ Deno.test("isUnknownArgumentError: only an 'unknown input' error that names the 
     false,
   );
   assertEquals(
-    fleet.isUnknownArgumentError(fail("snapshot failed: disk full"), "snapshot"),
+    fleet.isUnknownArgumentError(
+      fail("snapshot failed: disk full"),
+      "snapshot",
+    ),
     false,
   );
   assertEquals(
@@ -2630,7 +2859,9 @@ Deno.test("isUnknownArgumentError: recognises runModel's 'Unknown argument(s)' m
   const fail = (error: string) => ({ ok: false, artifacts: [], error });
   assert(
     fleet.isUnknownArgumentError(
-      fail("Unknown argument(s): snapshot. Valid arguments are: keepSnapshot, node"),
+      fail(
+        "Unknown argument(s): snapshot. Valid arguments are: keepSnapshot, node",
+      ),
       "snapshot",
     ),
   );
@@ -2646,10 +2877,14 @@ Deno.test("isUnknownArgumentError: recognises runModel's 'Unknown argument(s)' m
 
 /** A SwampApi stub: `run` answers from `answers` in order and records each call. */
 function stubSwamp(
-  answers: Array<{ ok: boolean; artifacts?: Array<Record<string, unknown>>; error?: string }>,
+  answers: Array<
+    { ok: boolean; artifacts?: Array<Record<string, unknown>>; error?: string }
+  >,
   extra: Partial<Pick<SwampApi, "readData" | "globalArguments">> = {},
 ) {
-  const calls: Array<{ model: string; method: string; args?: Record<string, unknown> }> = [];
+  const calls: Array<
+    { model: string; method: string; args?: Record<string, unknown> }
+  > = [];
   const api: SwampApi = {
     run: (model, method, args) => {
       calls.push({ model, method, args });
@@ -2668,7 +2903,10 @@ function stubSwamp(
 
 Deno.test("runSourceSafeUpdate: runModel's 'Unknown argument(s)' answer is retried ONCE with no arguments", async () => {
   const s = stubSwamp([
-    { ok: false, error: "Unknown argument(s): snapshot. Valid arguments are: keepSnapshot" },
+    {
+      ok: false,
+      error: "Unknown argument(s): snapshot. Valid arguments are: keepSnapshot",
+    },
     { ok: true },
   ]);
   const l = collectLogger();
@@ -2677,11 +2915,17 @@ Deno.test("runSourceSafeUpdate: runModel's 'Unknown argument(s)' answer is retri
     { model: "app1", method: "safeUpdate", args: { snapshot: false } },
     { model: "app1", method: "safeUpdate", args: {} },
   ]);
-  assertStringIncludes(JSON.stringify(l.lines), "does not support snapshot:false");
+  assertStringIncludes(
+    JSON.stringify(l.lines),
+    "does not support snapshot:false",
+  );
   // Any other failure is not retried, and is logged with its error.
   const other = stubSwamp([{ ok: false, error: "update script exploded" }]);
   const l2 = collectLogger();
-  assertEquals(await fleet.runSourceSafeUpdate("app1", other.api, l2.logger), false);
+  assertEquals(
+    await fleet.runSourceSafeUpdate("app1", other.api, l2.logger),
+    false,
+  );
   assertEquals(other.calls.length, 1);
   assertEquals(l2.lines[0].msg, "{model} {method} failed: {error}");
   assertEquals(l2.lines[0].props.error, "update script exploded");
@@ -2735,7 +2979,12 @@ Deno.test("evalHealthWithGrace: healthy on the first attempt returns at once, no
   const c = fakeTiming();
   const v = verdicts(true);
   const l = collectLogger();
-  const res = await fleet.evalHealthWithGrace(v.evaluate, 120, l.logger, c.timing);
+  const res = await fleet.evalHealthWithGrace(
+    v.evaluate,
+    120,
+    l.logger,
+    c.timing,
+  );
   assertEquals(res.healthy, true);
   assertEquals(v.calls(), 1);
   assertEquals(c.sleeps, []);
@@ -2746,7 +2995,12 @@ Deno.test("evalHealthWithGrace: returns healthy as soon as a later attempt passe
   const c = fakeTiming();
   const v = verdicts(false, false, true);
   const l = collectLogger();
-  const res = await fleet.evalHealthWithGrace(v.evaluate, 120, l.logger, c.timing);
+  const res = await fleet.evalHealthWithGrace(
+    v.evaluate,
+    120,
+    l.logger,
+    c.timing,
+  );
   assertEquals(res.healthy, true);
   assertEquals(v.calls(), 3);
   assertEquals(c.sleeps, [10_000, 10_000]);
@@ -2759,9 +3013,16 @@ Deno.test("evalHealthWithGrace: gives up after the window and returns the last u
   const c = fakeTiming();
   const v = verdicts(false);
   const l = collectLogger();
-  const res = await fleet.evalHealthWithGrace(v.evaluate, 25, l.logger, c.timing);
+  const res = await fleet.evalHealthWithGrace(
+    v.evaluate,
+    25,
+    l.logger,
+    c.timing,
+  );
   assertEquals(res.healthy, false);
-  assertEquals(res.results.filter((r) => !r.ok).map((r) => r.label), ["web up"]);
+  assertEquals(res.results.filter((r) => !r.ok).map((r) => r.label), [
+    "web up",
+  ]);
   // Attempts at 0, 10, 20 and 25 s; the last wait is cut to the time that is left.
   assertEquals(v.calls(), 4);
   assertEquals(c.sleeps, [10_000, 10_000, 5_000]);
@@ -2819,7 +3080,10 @@ Deno.test("safeOsUpdate: a VM that becomes healthy within the grace window is NO
         assertEquals(os.rolledBack, false);
         assertEquals(os.outcome === "rolled-back", false);
         assertEquals(server.requests(), 3);
-        assertEquals((await calls()).some((c) => c.includes(" rollbackVm ")), false);
+        assertEquals(
+          (await calls()).some((c) => c.includes(" rollbackVm ")),
+          false,
+        );
         // The refreshed inventory is schema-valid and carries the post-update verdict
         // (it used to omit `health`, which erased the host's health from the report).
         const inv = model.resources.inventory.schema.parse(t.one("inventory"));
@@ -2857,7 +3121,10 @@ Deno.test("safeOsUpdate: a VM that stays unhealthy past the grace window is roll
         assertEquals(os.healthyAfter, false);
         // It re-checked during the window before it gave up.
         assert(server.requests() > 2);
-        assertEquals((await calls()).some((c) => c.includes(" rollbackVm ")), true);
+        assertEquals(
+          (await calls()).some((c) => c.includes(" rollbackVm ")),
+          true,
+        );
         // After a rollback the restored state is unchecked: health is null, and the
         // record still matches the schema.
         for (const r of t.written("inventory")) {
@@ -3065,8 +3332,14 @@ Deno.test("rollback: reverts a VM to the newest active snapshot", async () => {
   const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, {
     data: {
       snapshot: [
-        snapDatum("snap-web1-1", { name: "old", createdAt: "2026-01-01T00:00:00Z" }),
-        snapDatum("snap-web1-2", { name: "newest", createdAt: "2026-02-01T00:00:00Z" }),
+        snapDatum("snap-web1-1", {
+          name: "old",
+          createdAt: "2026-01-01T00:00:00Z",
+        }),
+        snapDatum("snap-web1-2", {
+          name: "newest",
+          createdAt: "2026-02-01T00:00:00Z",
+        }),
         snapDatum("snap-web1-3", {
           name: "pruned",
           createdAt: "2026-03-01T00:00:00Z",
@@ -3092,7 +3365,10 @@ Deno.test("rollback: reverts a VM to the newest active snapshot", async () => {
 Deno.test("rollback: a named snapshot is used, a CT goes through pct, and failures are recorded", async () => {
   const data = {
     snapshot: [
-      snapDatum("snap-web1-1", { name: "first", createdAt: "2026-01-01T00:00:00Z" }),
+      snapDatum("snap-web1-1", {
+        name: "first",
+        createdAt: "2026-01-01T00:00:00Z",
+      }),
       snapDatum("snap-web1-2", {
         name: "ct-snap",
         kind: "ct",
@@ -3102,9 +3378,14 @@ Deno.test("rollback: a named snapshot is used, a CT goes through pct, and failur
     ],
   };
   await withFake({ FAKE_SWAMP_EXEC: execOut("", 0) }, async () => {
-    const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, { data });
+    const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, {
+      data,
+    });
     await model.methods.rollback.execute(
-      model.methods.rollback.arguments.parse({ host: "web1", snapshot: "first" }),
+      model.methods.rollback.arguments.parse({
+        host: "web1",
+        snapshot: "first",
+      }),
       t.ctx,
     );
     assertEquals(t.one("run").snapshot, "first");
@@ -3132,9 +3413,14 @@ Deno.test("rollback: a named snapshot is used, a CT goes through pct, and failur
     assertEquals(t.one("run").rolledBack, false);
   });
   await withFake({ FAKE_SWAMP_METHOD_RC: "1" }, async () => {
-    const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, { data });
+    const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, {
+      data,
+    });
     await model.methods.rollback.execute(
-      model.methods.rollback.arguments.parse({ host: "web1", snapshot: "first" }),
+      model.methods.rollback.arguments.parse({
+        host: "web1",
+        snapshot: "first",
+      }),
       t.ctx,
     );
     assertEquals(t.one("run").outcome, "failed");
@@ -3228,7 +3514,9 @@ Deno.test("rollback: a pct snapshot is refused without the machine's unsafe.pctE
     ],
   };
   await withCallLog({ FAKE_SWAMP_EXEC: execOut("", 0) }, async (calls) => {
-    const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, { data });
+    const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, {
+      data,
+    });
     const err = await assertRejects(() =>
       model.methods.rollback.execute(
         model.methods.rollback.arguments.parse({ host: "web1" }),
@@ -3265,7 +3553,10 @@ Deno.test("pruneSnapshots: keeps snapshots that are unconfirmed, reboot-pending 
           rebootRequired: true,
           rebootConfirmed: false,
         }),
-        snapDatum("s-c", { name: "c", retainUntil: "2999-01-01T00:00:00.000Z" }),
+        snapDatum("s-c", {
+          name: "c",
+          retainUntil: "2999-01-01T00:00:00.000Z",
+        }),
         snapDatum("s-d", { name: "d", status: "pruned" }),
         snapDatum("s-e", { name: "e" }, false),
       ],
@@ -3363,14 +3654,20 @@ Deno.test("pruneSnapshots: a CT snapshot is kept, and pct is not run, without th
     const kept = t.one("prune").kept as Array<{ reason: string }>;
     assertEquals(kept.length, 1);
     assertStringIncludes(kept[0].reason, "unsafe.pctExec");
-    assertEquals((await calls()).filter((c) => c.includes("pct delsnapshot")), []);
+    assertEquals(
+      (await calls()).filter((c) => c.includes("pct delsnapshot")),
+      [],
+    );
     assertEquals(t.written("snapshot").length, 0);
   });
 });
 
 Deno.test("pruneSnapshots: the live gate of a CT scans it with pct on its node, not ssh to the CT", async () => {
   await withCallLog({
-    FAKE_SWAMP_SCRIPT_1: scriptOut("node1", collectorStdout({ needsReboot: false })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "node1",
+      collectorStdout({ needsReboot: false }),
+    ),
     FAKE_SWAMP_EXEC: execOut("", 0),
   }, async (calls) => {
     const fleetCt = {
@@ -3384,7 +3681,12 @@ Deno.test("pruneSnapshots: the live gate of a CT scans it with pct on its node, 
     const t = mkCtx(fleetCt, {
       data: {
         snapshot: [
-          snapDatum("s-ct", { host: "ct1", kind: "ct", vmid: 200, proxmoxNode: "node1" }),
+          snapDatum("s-ct", {
+            host: "ct1",
+            kind: "ct",
+            vmid: 200,
+            proxmoxNode: "node1",
+          }),
         ],
       },
     });
@@ -3574,7 +3876,10 @@ Deno.test("pruneImages: the host filter limits which images are considered", asy
       },
     });
     await model.methods.pruneImages.execute(
-      model.methods.pruneImages.arguments.parse({ host: "dock2", dryRun: true }),
+      model.methods.pruneImages.arguments.parse({
+        host: "dock2",
+        dryRun: true,
+      }),
       t.ctx,
     );
     assertEquals(
@@ -3680,9 +3985,18 @@ Deno.test("checks: each check has a description, a known label and valid applies
 });
 
 Deno.test("checks: recovery rule — rollback needs no healthy or reachable host; reboot needs no healthy host", () => {
-  assertEquals(model.checks["host-reachable"].appliesTo.includes("rollback"), false);
-  assertEquals(model.checks["baseline-healthy"].appliesTo.includes("rollback"), false);
-  assertEquals(model.checks["baseline-healthy"].appliesTo.includes("reboot"), false);
+  assertEquals(
+    model.checks["host-reachable"].appliesTo.includes("rollback"),
+    false,
+  );
+  assertEquals(
+    model.checks["baseline-healthy"].appliesTo.includes("rollback"),
+    false,
+  );
+  assertEquals(
+    model.checks["baseline-healthy"].appliesTo.includes("reboot"),
+    false,
+  );
   assertEquals(
     model.checks["snapshot-target-resolves"].appliesTo.includes("rollback"),
     true,
@@ -3812,24 +4126,30 @@ Deno.test("host-reachable: a host whose command fails, or whose transport fails,
 });
 
 Deno.test("host-reachable: a CT is checked with pct status on its node", async () => {
-  await withFake({ FAKE_SWAMP_EXEC: execOut("status: running", 0) }, async () => {
-    assertEquals(
-      await runCheck(
+  await withFake(
+    { FAKE_SWAMP_EXEC: execOut("status: running", 0) },
+    async () => {
+      assertEquals(
+        await runCheck(
+          "host-reachable",
+          checkCtx(CHECK_FLEET, "reboot", { host: "ct1" }),
+        ),
+        { pass: true },
+      );
+    },
+  );
+  await withFake(
+    { FAKE_SWAMP_EXEC: execOut("status: stopped", 0) },
+    async () => {
+      const r = await runCheck(
         "host-reachable",
-        checkCtx(CHECK_FLEET, "reboot", { host: "ct1" }),
-      ),
-      { pass: true },
-    );
-  });
-  await withFake({ FAKE_SWAMP_EXEC: execOut("status: stopped", 0) }, async () => {
-    const r = await runCheck(
-      "host-reachable",
-      checkCtx(CHECK_FLEET, "safeOsUpdate", { host: "ct1" }),
-    );
-    assertEquals(r.pass, false);
-    assertStringIncludes(r.errors!.join(" "), "ctid 101");
-    assertStringIncludes(r.errors!.join(" "), 'node "pve"');
-  });
+        checkCtx(CHECK_FLEET, "safeOsUpdate", { host: "ct1" }),
+      );
+      assertEquals(r.pass, false);
+      assertStringIncludes(r.errors!.join(" "), "ctid 101");
+      assertStringIncludes(r.errors!.join(" "), 'node "pve"');
+    },
+  );
   await withFake({ FAKE_SWAMP_EXEC: execOut("no such CT", 2) }, async () => {
     assertEquals(
       (await runCheck(
@@ -3843,15 +4163,18 @@ Deno.test("host-reachable: a CT is checked with pct status on its node", async (
 
 Deno.test("host-reachable: safeUpdate reaches a docker host over ssh even when it is a CT", async () => {
   // `pct status` would fail on this output; ssh `true` only needs rc 0.
-  await withFake({ FAKE_SWAMP_EXEC: execOut("status: stopped", 0) }, async () => {
-    assertEquals(
-      await runCheck(
-        "host-reachable",
-        checkCtx(CHECK_FLEET, "safeUpdate", { host: "ct1" }),
-      ),
-      { pass: true },
-    );
-  });
+  await withFake(
+    { FAKE_SWAMP_EXEC: execOut("status: stopped", 0) },
+    async () => {
+      assertEquals(
+        await runCheck(
+          "host-reachable",
+          checkCtx(CHECK_FLEET, "safeUpdate", { host: "ct1" }),
+        ),
+        { pass: true },
+      );
+    },
+  );
 });
 
 Deno.test("host-reachable: a CT with no resolvable location fails", async () => {
@@ -4008,28 +4331,34 @@ Deno.test("snapshot-target-resolves: a VM whose node model fails is reported wit
 });
 
 Deno.test("snapshot-target-resolves: rollback of a VM needs a snapshot on the node, and a named one must exist", async () => {
-  await withFake({ FAKE_SWAMP_VMSNAPS: snaps("preupdate-1", "current") }, async () => {
-    assertEquals(
-      await runCheck(
+  await withFake(
+    { FAKE_SWAMP_VMSNAPS: snaps("preupdate-1", "current") },
+    async () => {
+      assertEquals(
+        await runCheck(
+          "snapshot-target-resolves",
+          checkCtx(CHECK_FLEET, "rollback", { host: "vm1" }),
+        ),
+        { pass: true },
+      );
+      assertEquals(
+        await runCheck(
+          "snapshot-target-resolves",
+          checkCtx(CHECK_FLEET, "rollback", {
+            host: "vm1",
+            snapshot: "preupdate-1",
+          }),
+        ),
+        { pass: true },
+      );
+      const r = await runCheck(
         "snapshot-target-resolves",
-        checkCtx(CHECK_FLEET, "rollback", { host: "vm1" }),
-      ),
-      { pass: true },
-    );
-    assertEquals(
-      await runCheck(
-        "snapshot-target-resolves",
-        checkCtx(CHECK_FLEET, "rollback", { host: "vm1", snapshot: "preupdate-1" }),
-      ),
-      { pass: true },
-    );
-    const r = await runCheck(
-      "snapshot-target-resolves",
-      checkCtx(CHECK_FLEET, "rollback", { host: "vm1", snapshot: "other" }),
-    );
-    assertEquals(r.pass, false);
-    assertStringIncludes(r.errors!.join(" "), '"other"');
-  });
+        checkCtx(CHECK_FLEET, "rollback", { host: "vm1", snapshot: "other" }),
+      );
+      assertEquals(r.pass, false);
+      assertStringIncludes(r.errors!.join(" "), '"other"');
+    },
+  );
   await withFake({ FAKE_SWAMP_VMSNAPS: snaps("current") }, async () => {
     const r = await runCheck(
       "snapshot-target-resolves",
@@ -4075,7 +4404,8 @@ Deno.test("snapshot-target-resolves: a CT reached over ssh with no snapshotter a
 });
 
 Deno.test("snapshot-target-resolves: a CT is checked with pct listsnapshot on its node", async () => {
-  const listing = "`-> preupdate-2026-09-29T03-50-59Z 2026-09-29 03:50:59 no description\n" +
+  const listing =
+    "`-> preupdate-2026-09-29T03-50-59Z 2026-09-29 03:50:59 no description\n" +
     "    `-> current                                       You are here!";
   await withFake({ FAKE_SWAMP_EXEC: execOut(listing, 0) }, async () => {
     for (const method of ["safeOsUpdate", "pruneSnapshots", "rollback"]) {
@@ -4093,15 +4423,18 @@ Deno.test("snapshot-target-resolves: a CT is checked with pct listsnapshot on it
     );
     assertEquals(r.pass, false);
   });
-  await withFake({ FAKE_SWAMP_EXEC: execOut("`-> current  You are here!", 0) }, async () => {
-    assertEquals(
-      (await runCheck(
-        "snapshot-target-resolves",
-        checkCtx(CHECK_FLEET, "rollback", { host: "ct1" }),
-      )).pass,
-      false,
-    );
-  });
+  await withFake(
+    { FAKE_SWAMP_EXEC: execOut("`-> current  You are here!", 0) },
+    async () => {
+      assertEquals(
+        (await runCheck(
+          "snapshot-target-resolves",
+          checkCtx(CHECK_FLEET, "rollback", { host: "ct1" }),
+        )).pass,
+        false,
+      );
+    },
+  );
   await withFake({ FAKE_SWAMP_EXEC: execOut("no such CT", 2) }, async () => {
     const r = await runCheck(
       "snapshot-target-resolves",
@@ -4137,7 +4470,10 @@ Deno.test("host-retired: applies to clearRetired only; host-in-fleet does not ap
 Deno.test("host-retired: passes without a host, for a retired host, and for CEL text", async () => {
   for (const args of [{}, { host: "gone" }, { host: "${{ inputs.host }}" }]) {
     assertEquals(
-      await runCheck("host-retired", checkCtx(CHECK_FLEET, "clearRetired", args)),
+      await runCheck(
+        "host-retired",
+        checkCtx(CHECK_FLEET, "clearRetired", args),
+      ),
       { pass: true },
     );
   }
@@ -4256,17 +4592,20 @@ Deno.test("clearRetired: a bare run is a dry run, deletes nothing and lists ever
   const rec = t.one("prune") as PruneRecord;
   assertEquals(rec.kind, "retired");
   assertEquals(rec.dryRun, true);
-  assertEquals(names(rec.pruned), [
-    "old1",
-    "os-update-node2",
-    "node2",
-    "reboot-node2",
-    "run-osUpdate-old1-1",
-    "run-osUpdate-node2-1",
-    "snap-node2-0",
-    "image-node2-0-a",
-    "update-node2",
-  ].sort());
+  assertEquals(
+    names(rec.pruned),
+    [
+      "old1",
+      "os-update-node2",
+      "node2",
+      "reboot-node2",
+      "run-osUpdate-old1-1",
+      "run-osUpdate-node2-1",
+      "snap-node2-0",
+      "image-node2-0-a",
+      "update-node2",
+    ].sort(),
+  );
   assertEquals(
     rec.pruned.find((p) => p.name === "node2"),
     { host: "node2", name: "node2", detail: "inventory" },
@@ -4304,7 +4643,9 @@ Deno.test("clearRetired: dryRun=false deletes status and history of every retire
   assertStringIncludes(t.written("prune")[0].name, "prune-retired-");
   // Records of the current host `node` are never touched.
   for (const n of t.deleted) {
-    assert(!["node", "update-node", "os-update-node", "snap-node-1"].includes(n));
+    assert(
+      !["node", "update-node", "os-update-node", "snap-node-1"].includes(n),
+    );
     assert(!n.includes("-node-"), `${n} belongs to the current host`);
   }
 });
@@ -4470,9 +4811,15 @@ Deno.test("clearRetired: logs entry, one line per host, a warning per kept activ
 
 Deno.test("recordHost: inventory by exact name, other records by their host field only", () => {
   assertEquals(fleet.recordHost("inventory", "node2", {}), "node2");
-  assertEquals(fleet.recordHost("run", "run-osUpdate-node2-1", { host: "node" }), "node");
+  assertEquals(
+    fleet.recordHost("run", "run-osUpdate-node2-1", { host: "node" }),
+    "node",
+  );
   assertEquals(fleet.recordHost("run", "run-osUpdate-node2-1", {}), null);
-  assertEquals(fleet.recordHost("snapshot", "snap-node2-1", { host: "" }), null);
+  assertEquals(
+    fleet.recordHost("snapshot", "snap-node2-1", { host: "" }),
+    null,
+  );
 });
 
 // --- records written before a model rename (old `modelName` tag) -------------------
@@ -4482,7 +4829,9 @@ const old = (d: ModelDatum): ModelDatum => ({ ...d, modelName: "old-fleet" });
 
 Deno.test("own data: clearRetired finds records tagged with an old model name", async () => {
   const data = retiredData();
-  for (const rows of Object.values(data)) rows.forEach((r) => r.modelName = "old-fleet");
+  for (const rows of Object.values(data)) {
+    rows.forEach((r) => r.modelName = "old-fleet");
+  }
   const { t } = await clearRetired(RETIRED_FLEET, data, { dryRun: false });
   assertEquals(t.deleted.length, 9);
   assert(t.deleted.includes("node2"));
@@ -4530,7 +4879,10 @@ Deno.test("own data: reboot confirms a snapshot record tagged with an old model 
   await withFake(
     {
       FAKE_SWAMP_EXEC: execOut("", 0),
-      FAKE_SWAMP_SCRIPT_1: scriptOut("pve", collectorStdout({ needsReboot: false })),
+      FAKE_SWAMP_SCRIPT_1: scriptOut(
+        "pve",
+        collectorStdout({ needsReboot: false }),
+      ),
     },
     async () => {
       const t = mkCtx(
@@ -4540,7 +4892,9 @@ Deno.test("own data: reboot confirms a snapshot record tagged with an old model 
         },
         {
           data: {
-            snapshot: [old(snapDatum("snap-ct1-1", { host: "ct1", name: "pre" }))],
+            snapshot: [
+              old(snapDatum("snap-ct1-1", { host: "ct1", name: "pre" })),
+            ],
           },
         },
       );
@@ -4586,11 +4940,21 @@ Deno.test("own data: readOwnRecords reads by model id, filters by specName tag, 
           { name: "a", version: 3, tags: { specName: "snapshot" } },
           { name: "b", version: 1, tags: { specName: "image" } },
           { name: "c", version: 1, tags: { specName: "snapshot" } },
-          { name: "d", version: 1, tags: { specName: "snapshot" }, isDeleted: true },
+          {
+            name: "d",
+            version: 1,
+            tags: { specName: "snapshot" },
+            isDeleted: true,
+          },
           { name: "e", version: 1, tags: {} },
         ]);
       },
-      getContent: (_t: unknown, _id: string, name: string, version?: number) => {
+      getContent: (
+        _t: unknown,
+        _id: string,
+        name: string,
+        version?: number,
+      ) => {
         calls.push(`getContent ${name} v${version}`);
         return Promise.resolve(content[name] ? enc(content[name]) : null);
       },
@@ -4688,7 +5052,11 @@ Deno.test("snapshotRecordLocation: every snapshotter writes a valid record that 
   }
   // Proxmox records keep the plain location fields.
   assertEquals(
-    fleet.snapshotRecordLocation({ kind: "proxmox-ct", node: "pve", ctid: 200 }),
+    fleet.snapshotRecordLocation({
+      kind: "proxmox-ct",
+      node: "pve",
+      ctid: 200,
+    }),
     {
       kind: "ct",
       vmid: 200,
@@ -4781,7 +5149,9 @@ Deno.test("safeOsUpdate: a snapshotter guards bare metal — the model takes the
       assertStringIncludes(taken[0], "--input host=web1");
       assertStringIncludes(taken[0], "--input name=preupdate-");
       assertEquals(
-        all.some((c) => c.includes(" snapshotVm ") || c.includes("pct snapshot")),
+        all.some((c) =>
+          c.includes(" snapshotVm ") || c.includes("pct snapshot")
+        ),
         false,
       );
       const os = t.one("osUpdate");
@@ -4822,7 +5192,9 @@ Deno.test("safeOsUpdate: a VM with a snapshotter is snapshotted and rolled back 
       assertEquals(all.filter((c) => c.startsWith("zfs snapshot ")).length, 1);
       assertEquals(all.filter((c) => c.startsWith("zfs rollback ")).length, 1);
       assertEquals(
-        all.some((c) => c.includes(" snapshotVm ") || c.includes(" rollbackVm ")),
+        all.some((c) =>
+          c.includes(" snapshotVm ") || c.includes(" rollbackVm ")
+        ),
         false,
       );
       assertEquals(t.one("osUpdate").outcome, "rolled-back");
@@ -5028,7 +5400,10 @@ Deno.test("safeOsUpdate CT: unhealthy with rollbackOnFailure=false → failed, N
   assertEquals(r.os.outcome, "failed");
   assertEquals(r.os.rolledBack, false);
   assertEquals(r.rollbacks.length, 0);
-  assertStringIncludes(String(r.os.logs), "rollback disabled; snapshot retained");
+  assertStringIncludes(
+    String(r.os.logs),
+    "rollback disabled; snapshot retained",
+  );
   assertEquals(r.snap.healthConfirmed, false);
 });
 
@@ -5274,7 +5649,10 @@ Deno.test("pctTransport: probe needs pct status 'running'; reboot runs pct reboo
   const running = at(execAnswer("status: running"));
   assertEquals(await running.t.probe(), null);
   assertEquals(running.s.calls[0].args?.hosts, ["pve"]);
-  assertStringIncludes(String(running.s.calls[0].args?.command), "pct status 200");
+  assertStringIncludes(
+    String(running.s.calls[0].args?.command),
+    "pct status 200",
+  );
   assertStringIncludes(
     String(await at(execAnswer("status: stopped")).t.probe()),
     'CT "ct1" (ctid 200) is not running on node "pve"',
@@ -5320,13 +5698,19 @@ Deno.test("transport.scan: parses the collector's marker line; no marker or no a
     ok: true,
     artifacts: [{ host: "web1", stdout: collectorStdout(), exitCode: 0 }],
   }]);
-  const inv = await fleet.sshTransport("web1", { sshModel: "ssh", swamp: ok.api })
+  const inv = await fleet.sshTransport("web1", {
+    sshModel: "ssh",
+    swamp: ok.api,
+  })
     .scan();
   assertEquals(inv?.updatesCount, 3);
   assertEquals(ok.calls[0].args?.script, fleet.COLLECTOR_SCRIPT);
   for (
     const answer of [
-      { ok: true, artifacts: [{ host: "web1", stdout: "no marker", exitCode: 0 }] },
+      {
+        ok: true,
+        artifacts: [{ host: "web1", stdout: "no marker", exitCode: 0 }],
+      },
       { ok: false, error: "link down" },
     ]
   ) {
@@ -5464,8 +5848,20 @@ async function runCollector(
   const dir = await Deno.makeTempDir();
   try {
     const tools = [
-      "sed", "tr", "grep", "wc", "ls", "uname", "hostname", "date", "id",
-      "head", "sort", "cat", "tail", "base64",
+      "sed",
+      "tr",
+      "grep",
+      "wc",
+      "ls",
+      "uname",
+      "hostname",
+      "date",
+      "id",
+      "head",
+      "sort",
+      "cat",
+      "tail",
+      "base64",
     ];
     for (const t of tools) {
       const out = await new Deno.Command("sh", {
@@ -5525,7 +5921,10 @@ Deno.test("collector (pacman): counts checkupdates' list and pacman -Qq; no secu
 });
 
 Deno.test("collector (pacman): checkupdates exit 2 means no updates", async () => {
-  const inv = await runCollector({ pacman: PACMAN_STUB, checkupdates: "exit 2" });
+  const inv = await runCollector({
+    pacman: PACMAN_STUB,
+    checkupdates: "exit 2",
+  });
   assertEquals(inv.updatesCount, 0);
 });
 
@@ -5540,8 +5939,14 @@ Deno.test("collector (pacman): without checkupdates it reads pacman -Qu, skippin
 
 Deno.test("collector: pacman is detected only after apt, dnf and apk", () => {
   const s = fleet.COLLECTOR_SCRIPT;
-  assert(s.indexOf("collect_apk\n") < s.indexOf("collect_pacman\n", s.indexOf("main()")));
-  assertStringIncludes(s, "no supported package manager found (apt/dnf/apk/pacman)");
+  assert(
+    s.indexOf("collect_apk\n") <
+      s.indexOf("collect_pacman\n", s.indexOf("main()")),
+  );
+  assertStringIncludes(
+    s,
+    "no supported package manager found (apt/dnf/apk/pacman)",
+  );
   // Arch's os-release has no VERSION_ID, only BUILD_ID=rolling.
   assertStringIncludes(s, 'os_version="${VERSION_ID:-${BUILD_ID:-Unknown}}"');
   // Never sync the live db without upgrading (partial-upgrade hazard).
@@ -5615,7 +6020,7 @@ Deno.test("contract: the runtime runs each privileged binary by its resolved abs
   ) {
     assertStringIncludes(s, "abs_cmd() {");
     assertStringIncludes(s, "/*) printf '%s\\n' \"$p\" ;;");
-    assertStringIncludes(s, "*) echo \"no absolute path for $1");
+    assertStringIncludes(s, '*) echo "no absolute path for $1');
     for (const l of sudoLines(s)) {
       assert(/^"\$BIN_[A-Z_]+" /.test(l), `a bare name reached sudo: ${l}`);
     }
@@ -5640,11 +6045,19 @@ Deno.test("contract: the runtime runs each privileged binary by its resolved abs
 
 Deno.test("osUpgradeScript: the families are checked in apt, dnf, apk, pacman order, and an unknown host exits 3", () => {
   const s = fleet.osUpgradeScript("safe");
-  const at = ["command -v apt-get", "command -v dnf", "command -v apk", "command -v pacman"]
+  const at = [
+    "command -v apt-get",
+    "command -v dnf",
+    "command -v apk",
+    "command -v pacman",
+  ]
     .map((x) => s.indexOf(x));
   assert(at.every((i) => i >= 0), "every family is checked");
   assert(at[0] < at[1] && at[1] < at[2] && at[2] < at[3], "the family order");
-  assertStringIncludes(s, 'else echo "no known package manager" >&2; exit 3; fi');
+  assertStringIncludes(
+    s,
+    'else echo "no known package manager" >&2; exit 3; fi',
+  );
 });
 
 Deno.test("reboot over ssh: the table's reboot entry, with its absolute path resolved on the host", () => {
@@ -5692,11 +6105,19 @@ Deno.test("schema: osUpdater takes a model name; an empty one is rejected", () =
 Deno.test("modelOsScan: a minimal scanOs resource becomes a full inventory record", async () => {
   const s = stubSwamp([{
     ok: true,
-    artifacts: [{ updatesCount: 4, needsReboot: true, packageManager: "pacman" }],
+    artifacts: [{
+      updatesCount: 4,
+      needsReboot: true,
+      packageManager: "pacman",
+    }],
   }]);
   const { inv, error } = await fleet.modelOsScan("pacman-os", "arch1", s.api);
   assertEquals(error, "");
-  assertEquals(s.calls, [{ model: "pacman-os", method: "scanOs", args: { host: "arch1" } }]);
+  assertEquals(s.calls, [{
+    model: "pacman-os",
+    method: "scanOs",
+    args: { host: "arch1" },
+  }]);
   assertEquals(inv!.hostname, "arch1");
   assertEquals(inv!.updatesCount, 4);
   assertEquals(inv!.needsReboot, true);
@@ -5723,7 +6144,11 @@ Deno.test("modelOsScan: a failed run or an invalid resource is an error, not an 
   );
   assertEquals(invalid.inv, null);
   assertStringIncludes(invalid.error, "needsReboot");
-  const none = await fleet.modelOsScan("os", "h", stubSwamp([{ ok: true }]).api);
+  const none = await fleet.modelOsScan(
+    "os",
+    "h",
+    stubSwamp([{ ok: true }]).api,
+  );
   assertEquals(none.inv, null);
 });
 
@@ -5747,7 +6172,9 @@ function stubTransport(): import("./patch_fleet.ts").Transport {
 
 Deno.test("osUpdaterFor: without an osUpdater the built-in one runs over the transport", async () => {
   const s = stubSwamp([{ ok: true }]);
-  const os = fleet.osUpdaterFor({ host: "web1" }, stubTransport(), { swamp: s.api });
+  const os = fleet.osUpdaterFor({ host: "web1" }, stubTransport(), {
+    swamp: s.api,
+  });
   assertEquals(os.model, null);
   assertEquals((await os.scan())!.packageManager, "apt");
   assertEquals((await os.upgrade("full")).out, fleet.osUpgradeScript("full"));
@@ -5760,7 +6187,9 @@ Deno.test("osUpdaterFor(model): drives the OS updater contract by name with { ho
     { ok: true },
     {
       ok: true,
-      artifacts: [{ packages: [{ name: "openssl", version: "3.0.2-1" }, { name: "base" }] }],
+      artifacts: [{
+        packages: [{ name: "openssl", version: "3.0.2-1" }, { name: "base" }],
+      }],
     },
   ]);
   const os = fleet.osUpdaterFor(
@@ -5775,7 +6204,11 @@ Deno.test("osUpdaterFor(model): drives the OS updater contract by name with { ho
     new Map([["openssl", "3.0.2-1"], ["base", ""]]),
   );
   assertEquals(s.calls, [
-    { model: "pacman-os", method: "upgradeOs", args: { host: "arch1", mode: "safe" } },
+    {
+      model: "pacman-os",
+      method: "upgradeOs",
+      args: { host: "arch1", mode: "safe" },
+    },
     { model: "pacman-os", method: "listPackages", args: { host: "arch1" } },
   ]);
 });
@@ -5785,7 +6218,10 @@ Deno.test("osUpdaterFor(model): a failed upgrade is rc 1 and warned; an unreadab
   const os = fleet.osUpdaterFor(
     { host: "arch1", osUpdater: { model: "pacman-os" } },
     stubTransport(),
-    { swamp: stubSwamp([{ ok: false, error: "mirror down" }]).api, logger: l.logger },
+    {
+      swamp: stubSwamp([{ ok: false, error: "mirror down" }]).api,
+      logger: l.logger,
+    },
   );
   assertEquals((await os.upgrade("safe")).rc, 1);
   assertStringIncludes(JSON.stringify(l.lines), "mirror down");
@@ -5793,7 +6229,11 @@ Deno.test("osUpdaterFor(model): a failed upgrade is rc 1 and warned; an unreadab
   const bad = fleet.osUpdaterFor(
     { host: "arch1", osUpdater: { model: "pacman-os" } },
     stubTransport(),
-    { swamp: stubSwamp([{ ok: true, artifacts: [{ packages: [{ version: "1" }] }] }]).api },
+    {
+      swamp:
+        stubSwamp([{ ok: true, artifacts: [{ packages: [{ version: "1" }] }] }])
+          .api,
+    },
   );
   assertEquals(await bad.packages(), null);
 });
@@ -5815,14 +6255,20 @@ Deno.test("scan: an osUpdater machine is scanned by its model's scanOs, not by t
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
-      machines: [{ host: "web1" }, { host: "arch1", osUpdater: { model: "pacman-os" } }],
+      machines: [{ host: "web1" }, {
+        host: "arch1",
+        osUpdater: { model: "pacman-os" },
+      }],
     });
     await model.methods.scan.execute({}, t.ctx);
     const all = await calls();
     const script = all.filter((c) => c.startsWith("ssh script "));
     assertEquals(script.length, 1);
     assertStringIncludes(script[0], 'hosts:json=["web1"]');
-    assertEquals(all.filter((c) => c.startsWith("pacman-os scanOs ")).length, 1);
+    assertEquals(
+      all.filter((c) => c.startsWith("pacman-os scanOs ")).length,
+      1,
+    );
     const invs = t.written("inventory");
     const arch = invs.find((r) => r.name === "arch1")!.data;
     assertEquals(arch.updatesCount, 7);
@@ -5850,10 +6296,22 @@ Deno.test("scan: a failed scanOs gives that machine an error record naming the o
 
 function osModelEnv(extra: Env = {}): Env {
   return {
-    FAKE_SWAMP_OSSCAN_1: resourceOut({ packageManager: "pacman", updatesCount: 2, needsReboot: false }),
-    FAKE_SWAMP_OSSCAN_2: resourceOut({ packageManager: "pacman", updatesCount: 0, needsReboot: true }),
-    FAKE_SWAMP_OSPKGS_1: resourceOut({ packages: [{ name: "openssl", version: "3.0.1-1" }] }),
-    FAKE_SWAMP_OSPKGS_2: resourceOut({ packages: [{ name: "openssl", version: "3.0.2-1" }] }),
+    FAKE_SWAMP_OSSCAN_1: resourceOut({
+      packageManager: "pacman",
+      updatesCount: 2,
+      needsReboot: false,
+    }),
+    FAKE_SWAMP_OSSCAN_2: resourceOut({
+      packageManager: "pacman",
+      updatesCount: 0,
+      needsReboot: true,
+    }),
+    FAKE_SWAMP_OSPKGS_1: resourceOut({
+      packages: [{ name: "openssl", version: "3.0.1-1" }],
+    }),
+    FAKE_SWAMP_OSPKGS_2: resourceOut({
+      packages: [{ name: "openssl", version: "3.0.2-1" }],
+    }),
     ...extra,
   };
 }
@@ -5865,7 +6323,10 @@ Deno.test("safeOsUpdate: an osUpdater model scans, upgrades and lists packages; 
       machines: [{ host: "arch1", osUpdater: { model: "pacman-os" } }],
     });
     await model.methods.safeOsUpdate.execute(
-      model.methods.safeOsUpdate.arguments.parse({ host: "arch1", mode: "full" }),
+      model.methods.safeOsUpdate.arguments.parse({
+        host: "arch1",
+        mode: "full",
+      }),
       t.ctx,
     );
     const all = await calls();
@@ -5944,7 +6405,10 @@ Deno.test("reboot: the confirming scan goes through the osUpdater model", async 
     );
     const all = await calls();
     assert(all.some((c) => c.startsWith("ssh exec ")), "reboot over ssh");
-    assert(all.some((c) => c.startsWith("pacman-os scanOs ")), "confirm via scanOs");
+    assert(
+      all.some((c) => c.startsWith("pacman-os scanOs ")),
+      "confirm via scanOs",
+    );
     assert(!all.some((c) => c.startsWith("ssh script ")), "no collector run");
     assertEquals(t.one("reboot").confirmed, true);
     assertEquals(t.one("inventory").osUpdater, "pacman-os");
@@ -5973,10 +6437,13 @@ Deno.test("globalArguments: unsafe, acceptedRisks and access parse; a boolean pc
     },
   });
   assertEquals(ga.machines[0].host, "h1");
-  assert(!model.globalArguments.safeParse({
-    sshModel: "ssh",
-    machines: [{ host: "h1", unsafe: { pctExec: true } }],
-  }).success, "a boolean pctExec must be rejected");
+  assert(
+    !model.globalArguments.safeParse({
+      sshModel: "ssh",
+      machines: [{ host: "h1", unsafe: { pctExec: true } }],
+    }).success,
+    "a boolean pctExec must be rejected",
+  );
 });
 
 Deno.test("collector: sudo only for the two granted dnf checks, and never refreshes the package cache", () => {
@@ -6040,7 +6507,7 @@ async function runDnf(
       .filter((l) => l !== "main </dev/null")
       .join("\n");
     const script = body +
-      "\ncollect_dnf\necho \"U=$updates S=$security C=${dnf_user_cache:-0} A=$cache_age P=$pending_b64 Q=$pending_sec_b64\"\n";
+      '\ncollect_dnf\necho "U=$updates S=$security C=${dnf_user_cache:-0} A=$cache_age P=$pending_b64 Q=$pending_sec_b64"\n';
     const out = await new Deno.Command("bash", {
       args: ["-c", script],
       env: { PATH: `${dir}:${Deno.env.get("PATH") ?? ""}` },
@@ -6118,7 +6585,10 @@ Deno.test("collector (dnf): sudo gets dnf by its absolute path and exactly the t
   const asked = r.sudoLog.split("\n").filter((l) => l.startsWith("SUDO "));
   assertEquals(asked.length, 2, r.sudoLog);
   assertMatch(asked[0], /^SUDO -n -l \/\S+\/dnf -q -C check-update$/);
-  assertMatch(asked[1], /^SUDO -n -l \/\S+\/dnf -q -C check-update --security$/);
+  assertMatch(
+    asked[1],
+    /^SUDO -n -l \/\S+\/dnf -q -C check-update --security$/,
+  );
 });
 
 /** The pending lists runDnf printed (P= and Q=, base64; "" when none was read). */
@@ -6174,7 +6644,11 @@ Deno.test("collector (dnf): a failed check ships no list, so the model stores no
   assertEquals(pendingOf(r.out), { list: "", sec: "" });
   assertStringIncludes(r.out, "U=null");
   assertEquals(
-    fleet.pendingFromCollector({ packageManager: "dnf", updatesCount: null }, "", "")
+    fleet.pendingFromCollector(
+      { packageManager: "dnf", updatesCount: null },
+      "",
+      "",
+    )
       .pendingUpdates,
     null,
   );
@@ -6222,11 +6696,18 @@ Deno.test("collector (apk): ships apk version's list; the kernel check reads the
   });
   assertEquals(inv.updatesCount, 2);
   assertEquals(inv.needsReboot, true);
-  const p = fleet.pendingFromCollector(inv, inv.pendingB64, inv.pendingSecurityB64);
-  assertEquals(p.pendingUpdates?.map((i) => [i.name, i.from, i.to, i.security]), [
-    ["musl", "1.2.5-r0", "1.2.5-r1", null],
-    ["linux-lts", "6.6.1-r0", "6.6.2-r0", null],
-  ]);
+  const p = fleet.pendingFromCollector(
+    inv,
+    inv.pendingB64,
+    inv.pendingSecurityB64,
+  );
+  assertEquals(
+    p.pendingUpdates?.map((i) => [i.name, i.from, i.to, i.security]),
+    [
+      ["musl", "1.2.5-r0", "1.2.5-r1", null],
+      ["linux-lts", "6.6.1-r0", "6.6.2-r0", null],
+    ],
+  );
 });
 
 Deno.test("pendingFromCollector: no list, a list that does not parse, or one that disagrees with the count is unknown", () => {
@@ -6251,7 +6732,10 @@ Deno.test("pendingFromCollector: no list, a list that does not parse, or one tha
     unknown,
   );
   // A list that does not parse.
-  assertEquals(fleet.pendingFromCollector(inv, b64("a.x86_64 1\n"), ""), unknown);
+  assertEquals(
+    fleet.pendingFromCollector(inv, b64("a.x86_64 1\n"), ""),
+    unknown,
+  );
   // Two entries for a count of one: neither is trusted.
   assertEquals(
     fleet.pendingFromCollector(
@@ -6327,7 +6811,10 @@ Deno.test("scan: the inventory stores the pending list, never the base64", async
 Deno.test("scan: an older collector line stores the pending list as unknown", async () => {
   await withFake({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "web1" }]),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("web1", collectorStdout({ schemaVersion: 5 })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "web1",
+      collectorStdout({ schemaVersion: 5 }),
+    ),
   }, async () => {
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] });
     await model.methods.scan.execute({}, t.ctx);
@@ -6338,7 +6825,10 @@ Deno.test("scan: an older collector line stores the pending list as unknown", as
 });
 
 /** A collector stdout that reports the root-written docker file, base64 as shipped. */
-function dockerFileStdout(file: unknown, over: Record<string, unknown> = {}): string {
+function dockerFileStdout(
+  file: unknown,
+  over: Record<string, unknown> = {},
+): string {
   return collectorStdout({
     schemaVersion: 4,
     dockerSource: "file",
@@ -6362,7 +6852,10 @@ Deno.test("scan: a valid root-written docker file gives the images; its base64 i
   };
   await withFake({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "web1" }]),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("web1", dockerFileStdout(file, { cacheAgeHours: 5 })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "web1",
+      dockerFileStdout(file, { cacheAgeHours: 5 }),
+    ),
   }, async () => {
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] });
     await model.methods.scan.execute({}, t.ctx);
@@ -6380,11 +6873,14 @@ Deno.test("scan: a valid root-written docker file gives the images; its base64 i
 Deno.test("scan: an invalid root-written docker file is file-invalid with no images", async () => {
   await withFake({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "web1" }]),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("web1", collectorStdout({
-      schemaVersion: 4,
-      dockerSource: "file",
-      dockerFileB64: btoa("not json"),
-    })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "web1",
+      collectorStdout({
+        schemaVersion: 4,
+        dockerSource: "file",
+        dockerFileB64: btoa("not json"),
+      }),
+    ),
   }, async () => {
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] });
     await model.methods.scan.execute({}, t.ctx);
@@ -6397,7 +6893,9 @@ Deno.test("scan: an invalid root-written docker file is file-invalid with no ima
 });
 
 /** One socket-sourced image item, as the collector writes it. */
-function socketItem(over: Record<string, unknown> = {}): Record<string, unknown> {
+function socketItem(
+  over: Record<string, unknown> = {},
+): Record<string, unknown> {
   return {
     container: "web",
     image: "nginx:1.27",
@@ -6411,12 +6909,15 @@ function socketItem(over: Record<string, unknown> = {}): Record<string, unknown>
 Deno.test("scan: a socket docker item with a bad container name is socket-invalid with no images", async () => {
   await withFake({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "web1" }]),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("web1", collectorStdout({
-      schemaVersion: 4,
-      dockerSource: "socket",
-      dockerEngine: "27.3.1",
-      dockerImages: [socketItem({ container: "x|<script>" })],
-    })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "web1",
+      collectorStdout({
+        schemaVersion: 4,
+        dockerSource: "socket",
+        dockerEngine: "27.3.1",
+        dockerImages: [socketItem({ container: "x|<script>" })],
+      }),
+    ),
   }, async () => {
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] });
     await model.methods.scan.execute({}, t.ctx);
@@ -6430,12 +6931,15 @@ Deno.test("scan: a good socket docker inventory is stored unchanged", async () =
   const images = [socketItem()];
   await withFake({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "web1" }]),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("web1", collectorStdout({
-      schemaVersion: 4,
-      dockerSource: "socket",
-      dockerEngine: "27.3.1",
-      dockerImages: images,
-    })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "web1",
+      collectorStdout({
+        schemaVersion: 4,
+        dockerSource: "socket",
+        dockerEngine: "27.3.1",
+        dockerImages: images,
+      }),
+    ),
   }, async () => {
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] });
     await model.methods.scan.execute({}, t.ctx);
@@ -6478,8 +6982,15 @@ Deno.test("transportFor: a reach=pct machine without an unsafe.pctExec record th
     reach: "pct" as const,
     ct: { proxmoxNode: "pve", ctid: 200 },
   };
-  await assertRejects(() => fleet.transportFor(m, deps), Error, "unsafe.pctExec");
-  assertStringIncludes(String(fleet.pctRefusal(m)), 'machine "ct1" asks for pct');
+  await assertRejects(
+    () => fleet.transportFor(m, deps),
+    Error,
+    "unsafe.pctExec",
+  );
+  assertStringIncludes(
+    String(fleet.pctRefusal(m)),
+    'machine "ct1" asks for pct',
+  );
   assertEquals(fleet.pctRefusal({ ...m, unsafe: { pctExec: RECORD } }), null);
 });
 
@@ -6487,7 +6998,10 @@ Deno.test("scan: a CT without a record whose ssh fails is stored with an ssh err
   await withCallLog({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "ct1" }]),
     FAKE_SWAMP_SCRIPT_1: "not json",
-    FAKE_SWAMP_PCT: scriptOut("pve", ctSection(200, collectorStdout({ hostname: "ct1" }))),
+    FAKE_SWAMP_PCT: scriptOut(
+      "pve",
+      ctSection(200, collectorStdout({ hostname: "ct1" })),
+    ),
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
@@ -6507,7 +7021,10 @@ Deno.test("scan: a CT without a record whose ssh fails is stored with an ssh err
 Deno.test("scan: a CT with an unsafe.pctExec record is scanned through pct and records the accepted risk it used", async () => {
   await withCallLog({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "pve" }]),
-    FAKE_SWAMP_PCT: scriptOut("pve", ctSection(200, collectorStdout({ hostname: "ct1" }))),
+    FAKE_SWAMP_PCT: scriptOut(
+      "pve",
+      ctSection(200, collectorStdout({ hostname: "ct1" })),
+    ),
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
@@ -6530,7 +7047,10 @@ Deno.test("scan: a CT with an unsafe.pctExec record is scanned through pct and r
 
 Deno.test("scan: reach=pct without an unsafe.pctExec record gets an error record with the refusal, and is not contacted", async () => {
   await withCallLog({
-    FAKE_SWAMP_PCT: scriptOut("pve", ctSection(200, collectorStdout({ hostname: "ct1" }))),
+    FAKE_SWAMP_PCT: scriptOut(
+      "pve",
+      ctSection(200, collectorStdout({ hostname: "ct1" })),
+    ),
     FAKE_SWAMP_SCRIPT_1: scriptOut("ct1", collectorStdout()),
   }, async (calls) => {
     const t = mkCtx({
@@ -6592,16 +7112,22 @@ Deno.test("restricted-transport: an unprivileged ssh login passes", async () => 
 
 Deno.test("restricted-transport: a host-level root login fails and names the record to add", async () => {
   await withFake({
-    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "web1", user: "root" }]),
+    FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{
+      name: "web1",
+      user: "root",
+    }]),
   }, async () => {
     const r = await runCheck(
       "restricted-transport",
       checkCtx(RT_FLEET, "reboot", { host: "web1" }),
     );
     assertEquals(r.pass, false);
-    assertStringIncludes(r.errors!.join(" "), 'logs in as root through ssh');
+    assertStringIncludes(r.errors!.join(" "), "logs in as root through ssh");
     assertStringIncludes(r.errors!.join(" "), "unsafe.rootSsh");
-    assertStringIncludes(r.errors!.join(" "), "--skip-check restricted-transport");
+    assertStringIncludes(
+      r.errors!.join(" "),
+      "--skip-check restricted-transport",
+    );
   });
 });
 
@@ -6718,7 +7244,10 @@ Deno.test("safeOsUpdate: a CT with an unsafe.pctExec record is snapshotted with 
     const server = startServer(() => 200);
     try {
       await withCallLog({
-        FAKE_SWAMP_SCRIPT_1: scriptOut(c.unsafe ? "pve" : "ct1", collectorStdout()),
+        FAKE_SWAMP_SCRIPT_1: scriptOut(
+          c.unsafe ? "pve" : "ct1",
+          collectorStdout(),
+        ),
         FAKE_SWAMP_SCRIPT_2: scriptOut(
           c.unsafe ? "pve" : "ct1",
           collectorStdout({ updatesCount: 0 }),
@@ -6745,7 +7274,10 @@ Deno.test("safeOsUpdate: a CT with an unsafe.pctExec record is snapshotted with 
         const snap = all.findIndex((line) =>
           line.includes("pct snapshot 200 preupdate-")
         );
-        assert(snap >= 0, `${c.label}: the CT is snapshotted with pct on its node`);
+        assert(
+          snap >= 0,
+          `${c.label}: the CT is snapshotted with pct on its node`,
+        );
         // The upgrade runs after the snapshot: plain over ssh, base64-shipped into
         // `pct exec` through pct (so only the `pct exec 200` wrapper shows).
         assert(
@@ -6827,7 +7359,10 @@ Deno.test("scan: a root login without an unsafe.rootSsh record is refused, and t
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] });
     await model.methods.scan.execute({}, t.ctx);
     const inv = t.one("inventory");
-    assertStringIncludes(String(inv.error), 'refused: logs in as root through ssh (host "web1")');
+    assertStringIncludes(
+      String(inv.error),
+      'refused: logs in as root through ssh (host "web1")',
+    );
     assertStringIncludes(String(inv.error), "unsafe.rootSsh");
     assertEquals(inv.reachMethod, null);
     assertEquals(await calls(), []);
@@ -6842,7 +7377,10 @@ Deno.test("scan: an ssh login that cannot be read is refused, and so is every lo
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] });
     await model.methods.scan.execute({}, t.ctx);
     const inv = t.one("inventory");
-    assertStringIncludes(String(inv.error), 'refused: the ssh login for "web1" cannot be read from ssh');
+    assertStringIncludes(
+      String(inv.error),
+      'refused: the ssh login for "web1" cannot be read from ssh',
+    );
     assertEquals(inv.reachMethod, null);
     assertEquals(await calls(), []);
   });
@@ -6855,7 +7393,10 @@ Deno.test("scan: an ssh login that cannot be read is refused, and so is every lo
       {},
       { ...(t.ctx as object), definitionRepository: undefined } as never,
     );
-    assertStringIncludes(String(t.one("inventory").error), 'refused: the ssh login for "web1"');
+    assertStringIncludes(
+      String(t.one("inventory").error),
+      'refused: the ssh login for "web1"',
+    );
     assertEquals(await calls(), []);
   });
 });
@@ -6863,7 +7404,10 @@ Deno.test("scan: an ssh login that cannot be read is refused, and so is every lo
 Deno.test("scan: a root login with an unsafe.rootSsh record is scanned, and that record is the accepted risk it used", async () => {
   await withFake({
     FAKE_SWAMP_MODEL_GET: sshDefinition("root", [{ name: "rootbox" }]),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("rootbox", collectorStdout({ hostname: "rootbox", uid: 0 })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "rootbox",
+      collectorStdout({ hostname: "rootbox", uid: 0 }),
+    ),
   }, async () => {
     const t = mkCtx({
       sshModel: "ssh",
@@ -6895,7 +7439,10 @@ Deno.test("scan: an unprivileged login is scanned with no accepted risk and no s
 Deno.test("scan: a pct CT whose node logs in as root is refused without an unsafe.rootSsh record on the CT, and its node is not called", async () => {
   await withCallLog({
     FAKE_SWAMP_MODEL_GET: sshDefinition("root", [{ name: "pve" }]),
-    FAKE_SWAMP_PCT: scriptOut("pve", ctSection(200, collectorStdout({ hostname: "ct1" }))),
+    FAKE_SWAMP_PCT: scriptOut(
+      "pve",
+      ctSection(200, collectorStdout({ hostname: "ct1" })),
+    ),
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
@@ -6907,7 +7454,10 @@ Deno.test("scan: a pct CT whose node logs in as root is refused without an unsaf
     });
     await model.methods.scan.execute({}, t.ctx);
     const inv = t.one("inventory");
-    assertStringIncludes(String(inv.error), 'refused: logs in as root through ssh (host "pve")');
+    assertStringIncludes(
+      String(inv.error),
+      'refused: logs in as root through ssh (host "pve")',
+    );
     assertEquals(inv.reachMethod, null);
     assertEquals(await calls(), []);
   });
@@ -6916,7 +7466,10 @@ Deno.test("scan: a pct CT whose node logs in as root is refused without an unsaf
 Deno.test("scan: on a root node, only the CTs with an unsafe.rootSsh record go into its pct batch", async () => {
   await withCallLog({
     FAKE_SWAMP_MODEL_GET: sshDefinition("root", [{ name: "pve" }]),
-    FAKE_SWAMP_PCT: scriptOut("pve", ctSection(200, collectorStdout({ hostname: "ct1" }))),
+    FAKE_SWAMP_PCT: scriptOut(
+      "pve",
+      ctSection(200, collectorStdout({ hostname: "ct1" })),
+    ),
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
@@ -6938,7 +7491,10 @@ Deno.test("scan: on a root node, only the CTs with an unsafe.rootSsh record go i
       t.written("inventory").map((r) => [r.name, r.data]),
     );
     assertEquals(inv.ct1.reachMethod, "pct");
-    assertStringIncludes(String(inv.ct2.error), 'refused: logs in as root through ssh (host "pve")');
+    assertStringIncludes(
+      String(inv.ct2.error),
+      'refused: logs in as root through ssh (host "pve")',
+    );
     const all = await calls();
     assertEquals(all.length, 1);
     assertStringIncludes(all[0], 'hosts:json=["pve"]');
@@ -6951,7 +7507,10 @@ Deno.test("scan: on a root node, only the CTs with an unsafe.rootSsh record go i
 Deno.test("scan: a pct CT whose node logs in as root is scanned through pct with both records", async () => {
   await withCallLog({
     FAKE_SWAMP_MODEL_GET: sshDefinition("root", [{ name: "pve" }]),
-    FAKE_SWAMP_PCT: scriptOut("pve", ctSection(200, collectorStdout({ hostname: "ct1", uid: 0 }))),
+    FAKE_SWAMP_PCT: scriptOut(
+      "pve",
+      ctSection(200, collectorStdout({ hostname: "ct1", uid: 0 })),
+    ),
   }, async (calls) => {
     const t = mkCtx({
       sshModel: "ssh",
@@ -7300,7 +7859,8 @@ Deno.test("access: exit 6 (the sudoers step rolled back) is failed, not refused"
     FAKE_SWAMP_MODEL_GET: sshDefinition("root", [{ name: "web1" }]),
     FAKE_SWAMP_SCRIPT_1: scriptRunsOut([{
       host: "web1",
-      stdout: "== sudo\nthe sudoers entries do not parse: nothing was installed\n",
+      stdout:
+        "== sudo\nthe sudoers entries do not parse: nothing was installed\n",
       exitCode: 6,
     }]),
   }, async () => {
@@ -7687,7 +8247,6 @@ Deno.test("auditAccess: the user probe goes to sshModel without sudo; the root p
   });
 });
 
-
 Deno.test("auditAccess: userProbeVia root sends both probes to provisionSshModel and none to sshModel; the record says so and passes at failOn high", async () => {
   const env = auditEnv(
     sshDefinition("root", [{ name: "web1" }, { name: "web2", user: "ops" }]),
@@ -8053,7 +8612,11 @@ Deno.test("os policy: osAutoScope on a machine that sets managed or scan-only is
   for (const policy of ["managed", "scan-only"]) {
     const r = model.globalArguments.safeParse({
       sshModel: "ssh",
-      machines: [{ host: "a", osUpdatePolicy: policy, osAutoScope: "security" }],
+      machines: [{
+        host: "a",
+        osUpdatePolicy: policy,
+        osAutoScope: "security",
+      }],
     });
     assertEquals(r.success, false, policy);
     assertStringIncludes(
@@ -8123,7 +8686,10 @@ Deno.test("safeOsUpdate: refused on a scan-only fleet and on a machine with os f
     assertEquals(scan.calls.length, 0);
     assertEquals(scan.written("osUpdate"), []);
 
-    const off = mkCtx({ sshModel: "ssh", machines: [{ host: "web1", os: false }] });
+    const off = mkCtx({
+      sshModel: "ssh",
+      machines: [{ host: "web1", os: false }],
+    });
     await assertRejects(
       () =>
         model.methods.safeOsUpdate.execute(
@@ -8196,7 +8762,10 @@ Deno.test("reboot: allowed on an auto machine, which installs its own updates bu
 
 Deno.test("reboot: os false does not refuse a reboot; the policy alone decides", async () => {
   await withFake({ FAKE_SWAMP_EXEC: execOut("", 0) }, async () => {
-    const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1", os: false }] });
+    const t = mkCtx({
+      sshModel: "ssh",
+      machines: [{ host: "web1", os: false }],
+    });
     let err = "";
     try {
       await model.methods.reboot.execute(
@@ -8517,7 +9086,8 @@ Deno.test("outsidePackageChange: an unknown read gives a null verdict and carrie
   });
   // A value that is not a hash is an unknown read too.
   assertEquals(
-    fleet.outsidePackageChange(prev, "not-a-hash", NOW).packagesChangedOutsidePatch,
+    fleet.outsidePackageChange(prev, "not-a-hash", NOW)
+      .packagesChangedOutsidePatch,
     null,
   );
   // Nothing known on either side: all unknown.
@@ -8571,7 +9141,11 @@ Deno.test("updatedPackageState: an unknown final state carries the baseline (the
   );
   assertEquals(
     fleet.updatedPackageState(
-      { packagesHash: HASH_G, packagesBaseline: HASH_G, lastOutsideChangeAt: EARLIER },
+      {
+        packagesHash: HASH_G,
+        packagesBaseline: HASH_G,
+        lastOutsideChangeAt: EARLIER,
+      },
       null,
       null,
       NOW,
@@ -8665,7 +9239,10 @@ Deno.test("scan: an unchanged collector hash is false and keeps the earlier last
 Deno.test("scan: a schemaVersion 4 line stores the package fields as unknown, and the baseline is carried", async () => {
   await withFake({
     FAKE_SWAMP_MODEL_GET: sshDefinition("ops", [{ name: "web1" }]),
-    FAKE_SWAMP_SCRIPT_1: scriptOut("web1", collectorStdout({ schemaVersion: 4 })),
+    FAKE_SWAMP_SCRIPT_1: scriptOut(
+      "web1",
+      collectorStdout({ schemaVersion: 4 }),
+    ),
   }, async () => {
     const t = mkCtx({ sshModel: "ssh", machines: [{ host: "web1" }] }, {
       stored: {
@@ -8860,7 +9437,10 @@ Deno.test("safeOsUpdate: a rolled-back VM records the restored machine's hash, s
 
 /** sha256 of a text as lowercase hex (the digest sha256sum prints). */
 async function sha256Of(text: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  const d = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  );
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
@@ -8879,7 +9459,7 @@ async function runPackagesHash(manifest: string): Promise<string> {
     const body = fleet.COLLECTOR_SCRIPT.split("\n")
       .filter((l) => l !== "main </dev/null")
       .join("\n");
-    const script = body + "\ncollect_packages_hash\necho \"H=$packages_hash\"\n";
+    const script = body + '\ncollect_packages_hash\necho "H=$packages_hash"\n';
     const out = await new Deno.Command("bash", {
       args: ["-c", script],
       env: { PATH: `${dir}:${Deno.env.get("PATH") ?? ""}` },
@@ -8937,8 +9517,12 @@ Deno.test("safeUpdate: a non-root login runs docker only through swamp-patch-doc
   try {
     await withCallLog({
       ...loginEnv("swamp-patch"),
-      FAKE_SWAMP_INSPECT_1: execOut(`abc123def456|nginx:1|${OLD_ID}|running|none\n`),
-      FAKE_SWAMP_INSPECT_2: execOut(`abc123def456|nginx:1|${NEW_ID}|running|none\n`),
+      FAKE_SWAMP_INSPECT_1: execOut(
+        `abc123def456|nginx:1|${OLD_ID}|running|none\n`,
+      ),
+      FAKE_SWAMP_INSPECT_2: execOut(
+        `abc123def456|nginx:1|${NEW_ID}|running|none\n`,
+      ),
       FAKE_SWAMP_EXEC: execOut(""),
     }, async (calls) => {
       const t = mkCtx({
@@ -8977,8 +9561,12 @@ Deno.test("safeUpdate: a rollback through the helper restores each old image by 
   try {
     await withCallLog({
       ...loginEnv("swamp-patch"),
-      FAKE_SWAMP_INSPECT_1: execOut(`abc123def456|nginx:1|${OLD_ID}|running|none\n`),
-      FAKE_SWAMP_INSPECT_2: execOut(`abc123def456|nginx:1|${NEW_ID}|running|none\n`),
+      FAKE_SWAMP_INSPECT_1: execOut(
+        `abc123def456|nginx:1|${OLD_ID}|running|none\n`,
+      ),
+      FAKE_SWAMP_INSPECT_2: execOut(
+        `abc123def456|nginx:1|${NEW_ID}|running|none\n`,
+      ),
       FAKE_SWAMP_EXEC: execOut(""),
     }, async (calls) => {
       const t = mkCtx({
@@ -9074,7 +9662,10 @@ Deno.test("safeUpdate: a non-root login needs a composePath, and a service overr
 });
 
 Deno.test("pruneImages: a non-root login checks the host with ps and removes the image with prune", async () => {
-  await withCallLog({ ...loginEnv("swamp-patch"), FAKE_SWAMP_EXEC: execOut("") }, async (calls) => {
+  await withCallLog({
+    ...loginEnv("swamp-patch"),
+    FAKE_SWAMP_EXEC: execOut(""),
+  }, async (calls) => {
     const t = mkCtx(PRUNE_FLEET, { data: { image: [imageDatum("i-1")] } });
     await model.methods.pruneImages.execute(
       model.methods.pruneImages.arguments.parse({}),
@@ -9083,21 +9674,31 @@ Deno.test("pruneImages: a non-root login checks the host with ps and removes the
     assertEquals((t.one("prune").pruned as unknown[]).length, 1);
     const lines = await calls();
     assert(lines.some((l) => l.includes(`${HELPER} 'ps' 'app'`)));
-    assert(lines.some((l) => l.includes(`${HELPER} 'prune' '${IMAGE.imageId}'`)));
+    assert(
+      lines.some((l) => l.includes(`${HELPER} 'prune' '${IMAGE.imageId}'`)),
+    );
     assert(!lines.some((l) => l.includes("docker rmi")), "no direct rmi");
   });
 });
 
 Deno.test("pruneImages: a root login keeps docker rmi, and an image id the helper would refuse is kept", async () => {
-  await withCallLog({ ...loginEnv("root"), FAKE_SWAMP_EXEC: execOut("") }, async (calls) => {
-    const root = mkCtx(PRUNE_FLEET, { data: { image: [imageDatum("i-1")] } });
-    await model.methods.pruneImages.execute(
-      model.methods.pruneImages.arguments.parse({}),
-      root.ctx,
-    );
-    assert((await calls()).some((l) => l.includes(`docker rmi ${IMAGE.imageId}`)));
-  });
-  await withCallLog({ ...loginEnv("swamp-patch"), FAKE_SWAMP_EXEC: execOut("") }, async () => {
+  await withCallLog(
+    { ...loginEnv("root"), FAKE_SWAMP_EXEC: execOut("") },
+    async (calls) => {
+      const root = mkCtx(PRUNE_FLEET, { data: { image: [imageDatum("i-1")] } });
+      await model.methods.pruneImages.execute(
+        model.methods.pruneImages.arguments.parse({}),
+        root.ctx,
+      );
+      assert(
+        (await calls()).some((l) => l.includes(`docker rmi ${IMAGE.imageId}`)),
+      );
+    },
+  );
+  await withCallLog({
+    ...loginEnv("swamp-patch"),
+    FAKE_SWAMP_EXEC: execOut(""),
+  }, async () => {
     const bad = mkCtx(PRUNE_FLEET, {
       data: { image: [imageDatum("i-2", { imageId: "sha256:short" })] },
     });
@@ -9128,7 +9729,11 @@ Deno.test("helperLine: sudo -n, the helper's path, then each word shell-quoted; 
     `sudo -n '/usr/local/libexec/swamp-patch/swamp-patch-docker' 'prune' '${IMAGE.imageId}'`,
   );
   assertThrows(() => fleet.helperLine("ps", "a;id"), Error, "project name");
-  assertThrows(() => fleet.helperLine("prune", "sha256:short"), Error, "sha256:");
+  assertThrows(
+    () => fleet.helperLine("prune", "sha256:short"),
+    Error,
+    "sha256:",
+  );
 });
 
 Deno.test("parseInspectRows: keeps the container rows, and skips docker's own lines", () => {
@@ -9856,7 +10461,12 @@ Deno.test("pluginPrivilegesFor: a machine with only privileged checks has one mo
   const p = await fleet.pluginPrivilegesFor({
     host: "h",
     unsafe: PRIV_HEALTH_OK,
-    health: [{ type: "command", privileged: true, argv: ["myhealth"], timeoutSec: 30 }],
+    health: [{
+      type: "command",
+      privileged: true,
+      argv: ["myhealth"],
+      timeoutSec: 30,
+    }],
   }, api);
   assertEquals(calls, []);
   assertEquals(p.errors, []);
@@ -9876,7 +10486,12 @@ Deno.test("pluginPrivilegesFor: the health ids continue after a plugged model's 
     host: "web1",
     source: { model: "app" },
     unsafe: PRIV_HEALTH_OK,
-    health: [{ type: "command", privileged: true, argv: ["myhealth"], timeoutSec: 30 }],
+    health: [{
+      type: "command",
+      privileged: true,
+      argv: ["myhealth"],
+      timeoutSec: 30,
+    }],
   }, api);
   assertEquals(calls, ['app privileges {"host":"web1"}']);
   assertEquals(p.errors, []);
@@ -10146,7 +10761,10 @@ Deno.test("snapshotterRefFor: a ct nodeModel is proxmox-ct-api and beats a pct l
 
 Deno.test("usesPctSnapshots: only a CT with no snapshotter model and no ct.nodeModel snapshots with pct", () => {
   assertEquals(
-    fleet.usesPctSnapshots({ host: "a", ct: { proxmoxNode: "pve", ctid: 101 } }),
+    fleet.usesPctSnapshots({
+      host: "a",
+      ct: { proxmoxNode: "pve", ctid: 101 },
+    }),
     true,
   );
   assertEquals(
@@ -10325,7 +10943,9 @@ Deno.test("safeOsUpdate CT nodeModel: a CT over ssh is snapshotted through its n
     assertStringIncludes(taken[0], "--input vmid:json=101");
     assertStringIncludes(taken[0], "--input name=preupdate-");
     assertEquals(
-      all.some((c) => /pct (snapshot|rollback|delsnapshot|listsnapshot)/.test(c)),
+      all.some((c) =>
+        /pct (snapshot|rollback|delsnapshot|listsnapshot)/.test(c)
+      ),
       false,
     );
     assertEquals(t.one("osUpdate").kind, "ct");
@@ -10522,16 +11142,14 @@ function tokenPermissions(
     asked.push(opts.definition);
     const a = answer(opts.definition);
     return Promise.resolve(
-      "error" in a
-        ? { ok: false, error: { message: a.error } }
-        : {
-          ok: true,
-          resources: [{
-            name: "permissions-0",
-            specName: "result",
-            attributes: { paths: a.paths },
-          }],
-        },
+      "error" in a ? { ok: false, error: { message: a.error } } : {
+        ok: true,
+        resources: [{
+          name: "permissions-0",
+          specName: "result",
+          attributes: { paths: a.paths },
+        }],
+      },
     );
   };
   return asked;
@@ -10611,7 +11229,10 @@ Deno.test("auditAccess token: a failed permissions run is api-token-unread:<mode
         "api-token-unread:patch-pve high",
         ...NO_GRANTS_WARNINGS,
       ]);
-      assertStringIncludes(JSON.stringify(rec.findings), "permissions exploded");
+      assertStringIncludes(
+        JSON.stringify(rec.findings),
+        "permissions exploded",
+      );
     },
   );
 });
@@ -10965,16 +11586,24 @@ const BUSY_JOBS = JSON.stringify({
     },
   }],
 });
-const FREE = JSON.stringify({ dataArtifacts: [{ attributes: { busy: false } }] });
+const FREE = JSON.stringify({
+  dataArtifacts: [{ attributes: { busy: false } }],
+});
 
 /** The model + method of each runModel call, in order. */
 const callNames = (t: { calls: RunModelCall[] }) =>
   t.calls.map((c) => `${c.definition} ${c.method}`);
 
 Deno.test("reboot: a busy guard keeps the machine as it is and records outcome busy", async () => {
-  await withFake({ FAKE_SWAMP_BUSY_1: BUSY_JOBS, FAKE_SWAMP_EXEC: execOut("", 0) }, async () => {
+  await withFake({
+    FAKE_SWAMP_BUSY_1: BUSY_JOBS,
+    FAKE_SWAMP_EXEC: execOut("", 0),
+  }, async () => {
     const t = mkCtx(
-      { sshModel: "ssh", machines: [{ host: "forgejo", busyGuards: [{ model: "ci" }] }] },
+      {
+        sshModel: "ssh",
+        machines: [{ host: "forgejo", busyGuards: [{ model: "ci" }] }],
+      },
       { stored: { forgejo: { needsReboot: true } } },
     );
     await model.methods.reboot.execute(
@@ -10997,39 +11626,64 @@ Deno.test("reboot: a drain guard is drained, asked, and resumed after the reboot
     const t = mkCtx(
       {
         sshModel: "ssh",
-        machines: [{ host: "fort", busyGuards: [{ model: "ci", drain: true }] }],
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", drain: true }],
+        }],
       },
-      { stored: { fort: { needsReboot: true } } },
+      { stored: { hv1: { needsReboot: true } } },
     );
     await model.methods.reboot.execute(
-      model.methods.reboot.arguments.parse({ host: "fort", wait: false }),
+      model.methods.reboot.arguments.parse({ host: "hv1", wait: false }),
       t.ctx,
     );
     assertEquals(t.one("reboot").outcome, "rebooted");
-    assertEquals(callNames(t), ["ci drain", "ci busy", "ssh exec", "ci resume"]);
+    assertEquals(callNames(t), [
+      "ci drain",
+      "ci busy",
+      "ssh exec",
+      "ci resume",
+    ]);
   });
 });
 
 Deno.test("reboot: busy after busyWaitSec still resumes the drained guard", async () => {
   await withFake({ FAKE_SWAMP_BUSY_1: BUSY_JOBS }, async () => {
-      const t = mkCtx(
-        { sshModel: "ssh", machines: [{ host: "fort", busyGuards: [{ model: "ci", drain: true }] }] },
-        { stored: { fort: { needsReboot: true } } },
-      );
-      await model.methods.reboot.execute(
-        model.methods.reboot.arguments.parse({ host: "fort", wait: false, busyWaitSec: 0 }),
-        t.ctx,
-      );
-      assertEquals(t.one("reboot").outcome, "busy");
-      assertEquals(callNames(t), ["ci drain", "ci busy", "ci resume"]);
+    const t = mkCtx(
+      {
+        sshModel: "ssh",
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", drain: true }],
+        }],
+      },
+      { stored: { hv1: { needsReboot: true } } },
+    );
+    await model.methods.reboot.execute(
+      model.methods.reboot.arguments.parse({
+        host: "hv1",
+        wait: false,
+        busyWaitSec: 0,
+      }),
+      t.ctx,
+    );
+    assertEquals(t.one("reboot").outcome, "busy");
+    assertEquals(callNames(t), ["ci drain", "ci busy", "ci resume"]);
   });
 });
 
 Deno.test("reboot: busy, then free within busyWaitSec, reboots", async () => {
-  await withFake({ FAKE_SWAMP_BUSY_1: BUSY_JOBS, FAKE_SWAMP_BUSY_2: FREE, FAKE_SWAMP_EXEC: execOut("", 0) }, async () => {
+  await withFake({
+    FAKE_SWAMP_BUSY_1: BUSY_JOBS,
+    FAKE_SWAMP_BUSY_2: FREE,
+    FAKE_SWAMP_EXEC: execOut("", 0),
+  }, async () => {
     const t = mkCtx(
-      { sshModel: "ssh", machines: [{ host: "fort", busyGuards: [{ model: "ci" }] }] },
-      { stored: { fort: { needsReboot: true } } },
+      {
+        sshModel: "ssh",
+        machines: [{ host: "hv1", busyGuards: [{ model: "ci" }] }],
+      },
+      { stored: { hv1: { needsReboot: true } } },
     );
     const saved = fleet.busyPolling.timing;
     let now = 0;
@@ -11044,7 +11698,11 @@ Deno.test("reboot: busy, then free within busyWaitSec, reboots", async () => {
     };
     try {
       await model.methods.reboot.execute(
-        model.methods.reboot.arguments.parse({ host: "fort", wait: false, busyWaitSec: 600 }),
+        model.methods.reboot.arguments.parse({
+          host: "hv1",
+          wait: false,
+          busyWaitSec: 600,
+        }),
         t.ctx,
       );
     } finally {
@@ -11058,11 +11716,14 @@ Deno.test("reboot: busy, then free within busyWaitSec, reboots", async () => {
 
 Deno.test("reboot: a reboot the last scan says is not needed asks no guard", async () => {
   const t = mkCtx(
-    { sshModel: "ssh", machines: [{ host: "fort", busyGuards: [{ model: "ci", drain: true }] }] },
-    { stored: { fort: { needsReboot: false } } },
+    {
+      sshModel: "ssh",
+      machines: [{ host: "hv1", busyGuards: [{ model: "ci", drain: true }] }],
+    },
+    { stored: { hv1: { needsReboot: false } } },
   );
   await model.methods.reboot.execute(
-    model.methods.reboot.arguments.parse({ host: "fort" }),
+    model.methods.reboot.arguments.parse({ host: "hv1" }),
     t.ctx,
   );
   assertEquals(t.one("reboot").outcome, "skipped");
@@ -11070,13 +11731,26 @@ Deno.test("reboot: a reboot the last scan says is not needed asks no guard", asy
 });
 
 Deno.test("reboot: ignoreBusy asks no guard", async () => {
-  await withFake({ FAKE_SWAMP_BUSY_1: BUSY_JOBS, FAKE_SWAMP_EXEC: execOut("", 0) }, async () => {
+  await withFake({
+    FAKE_SWAMP_BUSY_1: BUSY_JOBS,
+    FAKE_SWAMP_EXEC: execOut("", 0),
+  }, async () => {
     const t = mkCtx(
-      { sshModel: "ssh", machines: [{ host: "fort", busyGuards: [{ model: "ci", drain: true }] }] },
-      { stored: { fort: { needsReboot: true } } },
+      {
+        sshModel: "ssh",
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", drain: true }],
+        }],
+      },
+      { stored: { hv1: { needsReboot: true } } },
     );
     await model.methods.reboot.execute(
-      model.methods.reboot.arguments.parse({ host: "fort", wait: false, ignoreBusy: true }),
+      model.methods.reboot.arguments.parse({
+        host: "hv1",
+        wait: false,
+        ignoreBusy: true,
+      }),
       t.ctx,
     );
     assertEquals(t.one("reboot").outcome, "rebooted");
@@ -11088,14 +11762,18 @@ Deno.test("reboot: a scan-only machine is refused before any guard is drained", 
   const t = mkCtx(
     {
       sshModel: "ssh",
-      machines: [{ host: "fort", osUpdatePolicy: "scan-only", busyGuards: [{ model: "ci", drain: true }] }],
+      machines: [{
+        host: "hv1",
+        osUpdatePolicy: "scan-only",
+        busyGuards: [{ model: "ci", drain: true }],
+      }],
     },
-    { stored: { fort: { needsReboot: true } } },
+    { stored: { hv1: { needsReboot: true } } },
   );
   await assertRejects(
     () =>
       model.methods.reboot.execute(
-        model.methods.reboot.arguments.parse({ host: "fort", force: true }),
+        model.methods.reboot.arguments.parse({ host: "hv1", force: true }),
         t.ctx,
       ),
     Error,
@@ -11105,32 +11783,47 @@ Deno.test("reboot: a scan-only machine is refused before any guard is drained", 
 });
 
 Deno.test("reboot: a failed resume fails the run after the reboot is recorded", async () => {
-  await withFake({ FAKE_SWAMP_EXEC: execOut("", 0), FAKE_SWAMP_RESUME_RC: "1" }, async () => {
-    const t = mkCtx(
-      { sshModel: "ssh", machines: [{ host: "fort", busyGuards: [{ model: "ci", drain: true }] }] },
-      { stored: { fort: { needsReboot: true } } },
-    );
-    await assertRejects(
-      () =>
-        model.methods.reboot.execute(
-          model.methods.reboot.arguments.parse({ host: "fort", wait: false }),
-          t.ctx,
-        ),
-      Error,
-      "resume failed for busy guard(s) ci",
-    );
-    assertEquals(t.one("reboot").outcome, "rebooted");
-  });
+  await withFake(
+    { FAKE_SWAMP_EXEC: execOut("", 0), FAKE_SWAMP_RESUME_RC: "1" },
+    async () => {
+      const t = mkCtx(
+        {
+          sshModel: "ssh",
+          machines: [{
+            host: "hv1",
+            busyGuards: [{ model: "ci", drain: true }],
+          }],
+        },
+        { stored: { hv1: { needsReboot: true } } },
+      );
+      await assertRejects(
+        () =>
+          model.methods.reboot.execute(
+            model.methods.reboot.arguments.parse({ host: "hv1", wait: false }),
+            t.ctx,
+          ),
+        Error,
+        "resume failed for busy guard(s) ci",
+      );
+      assertEquals(t.one("reboot").outcome, "rebooted");
+    },
+  );
 });
 
 Deno.test("reboot: a failed drain is busy, and nothing runs", async () => {
   await withFake({ FAKE_SWAMP_DRAIN_RC: "1" }, async () => {
     const t = mkCtx(
-      { sshModel: "ssh", machines: [{ host: "fort", busyGuards: [{ model: "ci", drain: true }] }] },
-      { stored: { fort: { needsReboot: true } } },
+      {
+        sshModel: "ssh",
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", drain: true }],
+        }],
+      },
+      { stored: { hv1: { needsReboot: true } } },
     );
     await model.methods.reboot.execute(
-      model.methods.reboot.arguments.parse({ host: "fort", wait: false }),
+      model.methods.reboot.arguments.parse({ host: "hv1", wait: false }),
       t.ctx,
     );
     const reboot = t.one("reboot");
@@ -11145,7 +11838,11 @@ Deno.test("safeOsUpdate: a busy guard stops it before the scan and the snapshot"
     const t = mkCtx({
       sshModel: "ssh",
       proxmoxNodes: ["pve"],
-      machines: [{ host: "forgejo", vm: { proxmoxNode: "pve", vmid: 601 }, busyGuards: [{ model: "ci" }] }],
+      machines: [{
+        host: "forgejo",
+        vm: { proxmoxNode: "pve", vmid: 601 },
+        busyGuards: [{ model: "ci" }],
+      }],
     });
     await model.methods.safeOsUpdate.execute(
       model.methods.safeOsUpdate.arguments.parse({ host: "forgejo" }),
@@ -11185,21 +11882,40 @@ Deno.test("safeUpdate: a busy guard stops the docker update before any docker ca
 
 Deno.test("schema: busyGuards defaults to none, and drain to false", () => {
   assertEquals(parseMachine({ host: "a" }).busyGuards, []);
-  assertEquals(parseMachine({ host: "a", busyGuards: [{ model: "ci" }] }).busyGuards, [
-    { model: "ci", drain: false, waitSec: 0 },
-  ]);
+  assertEquals(
+    parseMachine({ host: "a", busyGuards: [{ model: "ci" }] }).busyGuards,
+    [
+      { model: "ci", drain: false, waitSec: 0 },
+    ],
+  );
   assertThrows(() => parseMachine({ host: "a", busyGuards: [{ model: "" }] }));
-  assertThrows(() => model.methods.reboot.arguments.parse({ host: "a", busyPollSec: 1 }));
+  assertThrows(() =>
+    model.methods.reboot.arguments.parse({ host: "a", busyPollSec: 1 })
+  );
 });
 
 // --- docker inspect health (Docker 29) -----------------------------------------
 
 Deno.test("inspectHealth: reads Health.Status from the State JSON, none without a healthcheck", () => {
-  assertEquals(fleet.inspectHealth('{"Status":"running","Health":{"Status":"healthy","FailingStreak":0}}'), "healthy");
-  assertEquals(fleet.inspectHealth('{"Status":"running","Health":{"Status":"starting"}}'), "starting");
+  assertEquals(
+    fleet.inspectHealth(
+      '{"Status":"running","Health":{"Status":"healthy","FailingStreak":0}}',
+    ),
+    "healthy",
+  );
+  assertEquals(
+    fleet.inspectHealth('{"Status":"running","Health":{"Status":"starting"}}'),
+    "starting",
+  );
   // Docker 29: no healthcheck = no Health key (older Docker: Health null).
-  assertEquals(fleet.inspectHealth('{"Status":"running","Running":true}'), "none");
-  assertEquals(fleet.inspectHealth('{"Status":"running","Health":null}'), "none");
+  assertEquals(
+    fleet.inspectHealth('{"Status":"running","Running":true}'),
+    "none",
+  );
+  assertEquals(
+    fleet.inspectHealth('{"Status":"running","Health":null}'),
+    "none",
+  );
   // A helper installed before this release prints the one word.
   assertEquals(fleet.inspectHealth("healthy"), "healthy");
   assertEquals(fleet.inspectHealth("none"), "none");
@@ -11209,16 +11925,30 @@ Deno.test("inspectHealth: reads Health.Status from the State JSON, none without 
 
 Deno.test("parseInspectRows: a State JSON last field, with | inside it, gives one row", () => {
   const rows = fleet.parseInspectRows(
-    'warning: something\n' +
+    "warning: something\n" +
       'abc123def456|traefik:v3|sha256:1111|running|{"Status":"running","Error":"a|b"}\n' +
       'def456abc123|tsidp:latest|sha256:2222|running|{"Status":"running","Health":{"Status":"unhealthy"}}\n',
   );
   assertEquals(rows, [
-    { ref: "traefik:v3", imageId: "sha256:1111", status: "running", health: "none" },
-    { ref: "tsidp:latest", imageId: "sha256:2222", status: "running", health: "unhealthy" },
+    {
+      ref: "traefik:v3",
+      imageId: "sha256:1111",
+      status: "running",
+      health: "none",
+    },
+    {
+      ref: "tsidp:latest",
+      imageId: "sha256:2222",
+      status: "running",
+      health: "unhealthy",
+    },
   ]);
   // The old helper's five plain fields still parse.
-  assertEquals(fleet.parseInspectRows("abc123def456|nginx:1|sha256:aa|running|none\n")[0].health, "none");
+  assertEquals(
+    fleet.parseInspectRows("abc123def456|nginx:1|sha256:aa|running|none\n")[0]
+      .health,
+    "none",
+  );
 });
 
 Deno.test("readInspectHealth: unreadable State JSON gives unknown with its cause; a readable one has none", () => {
@@ -11226,14 +11956,26 @@ Deno.test("readInspectHealth: unreadable State JSON gives unknown with its cause
   assertEquals(bad.health, "unknown");
   assertStringIncludes(bad.error ?? "", "unreadable State JSON");
   assertStringIncludes(bad.error ?? "", '{"Status":"running"');
-  assert((fleet.readInspectHealth("{" + "x".repeat(500)).error ?? "").length < 300);
-  assertEquals(fleet.readInspectHealth('{"Status":"running"}'), { health: "none" });
+  assert(
+    (fleet.readInspectHealth("{" + "x".repeat(500)).error ?? "").length < 300,
+  );
+  assertEquals(fleet.readInspectHealth('{"Status":"running"}'), {
+    health: "none",
+  });
   assertEquals(fleet.readInspectHealth("healthy"), { health: "healthy" });
   // A parsed row carries the cause; a readable row has no healthError key.
-  const [row] = fleet.parseInspectRows("abc123def456|nginx:1|sha256:aa|running|{oops\n");
+  const [row] = fleet.parseInspectRows(
+    "abc123def456|nginx:1|sha256:aa|running|{oops\n",
+  );
   assertEquals(row.health, "unknown");
   assertStringIncludes(row.healthError ?? "", "unreadable State JSON");
-  assertEquals("healthError" in fleet.parseInspectRows("abc123def456|nginx:1|sha256:aa|running|none\n")[0], false);
+  assertEquals(
+    "healthError" in
+      fleet.parseInspectRows(
+        "abc123def456|nginx:1|sha256:aa|running|none\n",
+      )[0],
+    false,
+  );
 });
 
 Deno.test("safeUpdate: a running container with unreadable health is never healthy, and the cause is logged once", async () => {
@@ -11241,13 +11983,20 @@ Deno.test("safeUpdate: a running container with unreadable health is never healt
   const id2 = "2".repeat(64);
   await withFake({
     FAKE_SWAMP_PS: execOut("abc123\n"),
-    FAKE_SWAMP_INSPECT_1: execOut(`abc123def456|nginx:1|sha256:${id1}|running|{not json\n`),
-    FAKE_SWAMP_INSPECT_2: execOut(`abc123def456|nginx:1|sha256:${id2}|running|{not json\n`),
+    FAKE_SWAMP_INSPECT_1: execOut(
+      `abc123def456|nginx:1|sha256:${id1}|running|{not json\n`,
+    ),
+    FAKE_SWAMP_INSPECT_2: execOut(
+      `abc123def456|nginx:1|sha256:${id2}|running|{not json\n`,
+    ),
     FAKE_SWAMP_EXEC: execOut(""),
   }, async () => {
     const t = mkCtx({
       sshModel: "ssh",
-      machines: [{ host: "dock1", docker: { composePath: "/srv/app", service: "web" } }],
+      machines: [{
+        host: "dock1",
+        docker: { composePath: "/srv/app", service: "web" },
+      }],
     });
     await model.methods.safeUpdate.execute(
       model.methods.safeUpdate.arguments.parse({
@@ -11261,14 +12010,21 @@ Deno.test("safeUpdate: a running container with unreadable health is never healt
     assertEquals(update.healthyAfter, false);
     assertEquals(update.outcome, "rolled-back");
     const logs = String(update.logs);
-    assertStringIncludes(logs, "health of nginx:1 is unreadable: unreadable State JSON");
+    assertStringIncludes(
+      logs,
+      "health of nginx:1 is unreadable: unreadable State JSON",
+    );
     assertEquals(logs.split("is unreadable").length - 1, 1);
   });
 });
 
 Deno.test("docker inspect: neither the helper nor the root path uses {{if .State.Health}}", async () => {
-  const helper = await Deno.readTextFile(new URL("./lib/docker_helper.ts", import.meta.url));
-  const fleetSrc = await Deno.readTextFile(new URL("./patch_fleet.ts", import.meta.url));
+  const helper = await Deno.readTextFile(
+    new URL("./lib/docker_helper.ts", import.meta.url),
+  );
+  const fleetSrc = await Deno.readTextFile(
+    new URL("./patch_fleet.ts", import.meta.url),
+  );
   for (const src of [helper, fleetSrc]) {
     assertEquals(src.includes("{{if .State.Health}}"), false);
   }
@@ -11281,27 +12037,40 @@ Deno.test("reboot: a drained guard is asked busy with drained: true; a check-onl
     const t = mkCtx(
       {
         sshModel: "ssh",
-        machines: [{ host: "fort", busyGuards: [{ model: "ci", drain: true }, { model: "backup" }] }],
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", drain: true }, { model: "backup" }],
+        }],
       },
-      { stored: { fort: { needsReboot: true } } },
+      { stored: { hv1: { needsReboot: true } } },
     );
     await model.methods.reboot.execute(
-      model.methods.reboot.arguments.parse({ host: "fort", wait: false }),
+      model.methods.reboot.arguments.parse({ host: "hv1", wait: false }),
       t.ctx,
     );
     const busy = t.calls.filter((c) => c.method === "busy");
     assertEquals(busy.map((c) => [c.definition, c.arguments]), [
-      ["ci", { host: "fort", drained: true }],
-      ["backup", { host: "fort" }],
+      ["ci", { host: "hv1", drained: true }],
+      ["backup", { host: "hv1" }],
     ]);
   });
 });
 
 Deno.test("reboot: a guard's waitSec is the least wait, so a busy guard is asked again", async () => {
-  await withFake({ FAKE_SWAMP_BUSY_1: BUSY_JOBS, FAKE_SWAMP_BUSY_2: FREE, FAKE_SWAMP_EXEC: execOut("", 0) }, async () => {
+  await withFake({
+    FAKE_SWAMP_BUSY_1: BUSY_JOBS,
+    FAKE_SWAMP_BUSY_2: FREE,
+    FAKE_SWAMP_EXEC: execOut("", 0),
+  }, async () => {
     const t = mkCtx(
-      { sshModel: "ssh", machines: [{ host: "fort", busyGuards: [{ model: "ci", waitSec: 600 }] }] },
-      { stored: { fort: { needsReboot: true } } },
+      {
+        sshModel: "ssh",
+        machines: [{
+          host: "hv1",
+          busyGuards: [{ model: "ci", waitSec: 600 }],
+        }],
+      },
+      { stored: { hv1: { needsReboot: true } } },
     );
     const saved = fleet.busyPolling.timing;
     let now = 0;
@@ -11315,7 +12084,7 @@ Deno.test("reboot: a guard's waitSec is the least wait, so a busy guard is asked
     try {
       // No busyWaitSec argument: the guard's waitSec (600 s) applies.
       await model.methods.reboot.execute(
-        model.methods.reboot.arguments.parse({ host: "fort", wait: false }),
+        model.methods.reboot.arguments.parse({ host: "hv1", wait: false }),
         t.ctx,
       );
     } finally {
