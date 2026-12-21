@@ -12081,8 +12081,9 @@ Deno.test("safeUpdate: a running container with unreadable health is never healt
     await model.methods.safeUpdate.execute(
       model.methods.safeUpdate.arguments.parse({
         host: "dock1",
-        healthTimeoutSec: 1,
-        pollIntervalSec: 0,
+        healthTimeoutSec: 2,
+        // 1 s apart: a tight loop would reach swamp's 100 calls on a fast machine.
+        pollIntervalSec: 1,
       }),
       t.ctx,
     );
