@@ -375,12 +375,114 @@ Deno.test("drain: output of another host is not read", async () => {
   assertEquals(getWrittenResources().length, 0);
 });
 
-Deno.test("manifest: declares @swamp/ssh, the drainModel's type, as a dependency", async () => {
-  // swamp refuses runModel on a type from an extension that is not a
-  // dependency, so without it every drain and resume fails on a live host.
-  const manifest = await Deno.readTextFile(
+// ------------------------------------------------- swamp's runModel rule
+
+/** The name and dependencies of this extension, from its manifest.yaml. */
+async function readManifest(): Promise<Caller> {
+  const text = await Deno.readTextFile(
     new URL("../../manifest.yaml", import.meta.url),
   );
-  const deps = manifest.match(/^dependencies:\n((?:  - .*\n)+)/m)?.[1] ?? "";
-  assert(deps.includes('"@swamp/ssh"'), `dependencies: ${deps || "none"}`);
+  const name = text.match(/^name: "(.+)"$/m)?.[1];
+  assert(name, "manifest.yaml has no name");
+  const block = text.match(/^dependencies:\n((?: {2}- .*\n)+)/m)?.[1] ?? "";
+  const dependencies = [...block.matchAll(/^ {2}- "?([^"\n]+)"?$/gm)].map((m) =>
+    m[1]
+  );
+  return { name, dependencies };
+}
+
+type Caller = { name: string; dependencies: string[] };
+/** A definition the guard can call: its type, and the extension of the type. */
+type Target = { type: string; extension?: string };
+
+const scope = (ext: string) => ext.split("/")[0];
+
+/**
+ * swamp's check before an extension's model calls runModel, as in swamp
+ * 20261031 (ModelInvocationService#checkAuthorization). The call is allowed
+ * when the type has no extension, when caller and type are in the same
+ * extension or the same collective (@scope), or when the type's extension is
+ * in the caller's dependencies. Otherwise swamp answers ok: false with this
+ * message. swamp 20261222 removed the check; the guard must work on both.
+ */
+function swampRunModel(
+  caller: Caller,
+  targets: Record<string, Target>,
+  answer: NonNullable<Ctx["runModel"]>,
+): NonNullable<Ctx["runModel"]> {
+  return (o) => {
+    const t = targets[o.definition];
+    if (!t) {
+      return Promise.resolve({
+        ok: false,
+        error: { message: `Model "${o.definition}" not found` },
+      });
+    }
+    const ext = t.extension;
+    const allowed = !ext || ext === caller.name ||
+      caller.dependencies.includes(ext) || scope(ext) === scope(caller.name);
+    if (!allowed) {
+      return Promise.resolve({
+        ok: false,
+        error: {
+          message: `Extension "${caller.name}" cannot invoke behavior type ` +
+            `"${t.type}" from extension "${ext}" — add "${ext}" to ` +
+            `dependencies in manifest.yaml.`,
+        },
+      });
+    }
+    return answer(o);
+  };
+}
+
+const SSH_DRAIN = {
+  "pool-drain": { type: "@swamp/ssh", extension: "@swamp/ssh" },
+};
+
+Deno.test("swamp rule: drain and resume through an @swamp/ssh drainModel pass with this manifest", async () => {
+  // Without @swamp/ssh in dependencies, swamp 20261031 refuses every drain
+  // and resume on a live host, and @dmc/patch records the update as busy.
+  const caller = await readManifest();
+  const drain = setup(
+    swampRunModel(caller, SSH_DRAIN, execAnswer("result: drained")),
+  );
+  await model.methods.drain.execute(DRAIN as never, drain.context);
+  assertEquals(drain.getWrittenResources()[0].name, "ci-drain-hv1");
+  const resume = setup(
+    swampRunModel(caller, SSH_DRAIN, execAnswer("result: not-drained")),
+  );
+  await model.methods.resume.execute(DRAIN as never, resume.context);
+  assertEquals(resume.getWrittenResources()[0].name, "ci-resume-hv1");
+});
+
+Deno.test("swamp rule: without the dependency, drain fails with swamp's message and writes nothing", async () => {
+  const caller = { ...(await readManifest()), dependencies: [] };
+  const { context, getWrittenResources } = setup(
+    swampRunModel(caller, SSH_DRAIN, execAnswer("result: drained")),
+  );
+  await assertRejects(
+    () => model.methods.drain.execute(DRAIN as never, context),
+    Error,
+    'pool-drain exec drain failed: Extension "@dmc/forgejo" cannot invoke ' +
+      'behavior type "@swamp/ssh" from extension "@swamp/ssh"',
+  );
+  assertEquals(getWrittenResources().length, 0);
+});
+
+Deno.test("swamp rule: the fake allows what swamp allows", async () => {
+  // The fake must not refuse calls that swamp lets through, or the tests
+  // above would prove nothing about the rule.
+  const caller = { ...(await readManifest()), dependencies: [] };
+  for (
+    const t of [
+      { type: "command/shell" },
+      { type: "@dmc/forgejo/repo", extension: "@dmc/forgejo" },
+      { type: "@dmc/other/ssh", extension: "@dmc/other" },
+    ]
+  ) {
+    const { context } = setup(
+      swampRunModel(caller, { "pool-drain": t }, execAnswer("result: drained")),
+    );
+    await model.methods.drain.execute(DRAIN as never, context);
+  }
 });
