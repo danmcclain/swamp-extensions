@@ -374,3 +374,13 @@ Deno.test("drain: output of another host is not read", async () => {
   );
   assertEquals(getWrittenResources().length, 0);
 });
+
+Deno.test("manifest: declares @swamp/ssh, the drainModel's type, as a dependency", async () => {
+  // swamp refuses runModel on a type from an extension that is not a
+  // dependency, so without it every drain and resume fails on a live host.
+  const manifest = await Deno.readTextFile(
+    new URL("../../manifest.yaml", import.meta.url),
+  );
+  const deps = manifest.match(/^dependencies:\n((?:  - .*\n)+)/m)?.[1] ?? "";
+  assert(deps.includes('"@swamp/ssh"'), `dependencies: ${deps || "none"}`);
+});

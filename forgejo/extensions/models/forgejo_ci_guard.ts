@@ -353,8 +353,16 @@ async function drainRequest(
 /** The `@dmc/forgejo/ci-guard` model type. */
 export const model = {
   type: "@dmc/forgejo/ci-guard",
-  version: "2026.12.20.1",
+  version: "2026.12.21.1",
   globalArguments: CiGuardGlobalArgs,
+  upgrades: [
+    {
+      toVersion: "2026.12.21.1",
+      description:
+        "No schema change: the extension declares @swamp/ssh as a dependency, so drain and resume may call the drainModel",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+  ],
   resources: {
     ciBusy: {
       description:
