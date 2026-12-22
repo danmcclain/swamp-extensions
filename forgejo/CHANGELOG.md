@@ -9,6 +9,16 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## Unreleased
+
+On a branch as version 2026.12.21.1, not published yet:
+
+ci-guard `drain` and `resume` work on a live swamp: the extension declares
+`@swamp/ssh` as a dependency. Without it swamp refused the call to `drainModel`,
+so every drain failed, and @dmc/patch recorded the update as `busy` and changed
+nothing. The `drainModel` must be an `@swamp/ssh` definition. The other types do
+not change.
+
 ## 2026.12.20.1 (2026-12-21)
 
 New type @dmc/forgejo/ci-guard, a busy guard for @dmc/patch: `busy` is busy

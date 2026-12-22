@@ -306,8 +306,10 @@ The checks (`valid-connection`, `token-accepted`) run before `busy` and `drain`,
 not before `resume`. A token that Forgejo refuses stops a drain before it
 starts, and does not keep a drained pool from resuming.
 
-The command behind `drainModel` is yours: it must stop and start the pool and
-print `result: drained` or `result: not-drained` last. A forced command in
+`drainModel` must be an `@swamp/ssh` definition: swamp lets the guard call only
+the types of the extensions it depends on, and `@swamp/ssh` is the one. The
+command behind it is yours: it must stop and start the pool and print
+`result: drained` or `result: not-drained` last. A forced command in
 `authorized_keys` that accepts only `drain`, `resume` and `status` keeps that
 login from doing anything else.
 
