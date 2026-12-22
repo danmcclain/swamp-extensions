@@ -9,6 +9,22 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## Unreleased
+
+On a branch as version 2026.12.22.2, not published yet:
+
+New webhook scheme @dmc/forgejo-package for `swamp serve`: it checks the
+signature of a Forgejo package webhook (HMAC-SHA256 of the raw body) and starts
+a run only when the configured owner publishes a configured package under a
+configured version (container tag). Every other verified delivery is answered
+`ignored` and starts no run.
+
+New type @dmc/forgejo/registry: `resolveImage` reads which digest a tag of a
+public container image names now, and the build tag (and commit) with the same
+digest. It fails when no build tag has the digest. Read-only, no token.
+
+The other types do not change.
+
 ## 2026.12.22.1 (2026-12-22)
 
 ci-guard `drain` and `resume` work on a live swamp: the extension declares

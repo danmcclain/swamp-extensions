@@ -1,7 +1,7 @@
 # @dmc/forgejo
 
 Forgejo work for [swamp](https://github.com/swamp-club/swamp), over the Forgejo
-API, in three types:
+API, in four types and a webhook scheme:
 
 - `@dmc/forgejo/admin`: site-administrator work (accounts, repositories, tokens,
   keys, branch protection, merge styles);
@@ -10,7 +10,11 @@ API, in three types:
   until a run ends. See [`@dmc/forgejo/repo`](#dmcforgejorepo);
 - `@dmc/forgejo/ci-guard`: a busy guard for `@dmc/patch` that holds updates and
   reboots while CI jobs run, and drains a runner pool. See
-  [`@dmc/forgejo/ci-guard`](#dmcforgejoci-guard).
+  [`@dmc/forgejo/ci-guard`](#dmcforgejoci-guard);
+- `@dmc/forgejo/registry`: which digest a container tag names now, and which
+  build that is. See [`@dmc/forgejo/registry`](#dmcforgejoregistry);
+- `@dmc/forgejo-package`: a `swamp serve` webhook scheme for Forgejo package
+  webhooks. See [`@dmc/forgejo-package`](#dmcforgejo-package-webhook-scheme).
 
 The type `@dmc/forgejo/admin` makes a limited service account, gives it a
 repository, and makes an access token for it. It was written for accounts that
@@ -342,6 +346,104 @@ other scope. `ensureUserToken` cannot make it when that account is a site
 administrator: make it in Forgejo (Settings, Applications) and store it in the
 vault that the guard's runs read.
 
+## `@dmc/forgejo/registry`
+
+`resolveImage` reads a public container image in Forgejo's registry with the
+registry's anonymous token (there is no token to configure) and records:
+
+| Field                | What it is                                                 |
+| -------------------- | ---------------------------------------------------------- |
+| `image`, `tag`       | The arguments                                              |
+| `digest`             | The digest the tag names now, checked against the manifest |
+| `reference`          | `host/image@digest`, to pull exactly this image            |
+| `buildTag`, `commit` | The newest build tag with the same digest, and its commit  |
+| `resolvedAt`         | When it was read                                           |
+
+The data name is `{owner}--{name}--{tag}`, with each `/` of the image as `--`:
+`acme--my-repo--my-image--testing`.
+
+A build tag is a tag that CI gives to each build and never moves. The default
+`buildTagPattern` is `build-<UTC time>-<commit>`, for example
+`build-20260109t030405z-0123456789ab`. When no build tag has the digest,
+somebody moved the tag to something that CI did not build, and the method fails.
+With `requireBuildTag: false` it records `null`. The build tags are compared
+newest first, at most 200. The check is as strong as the write access to the
+registry: an account that can push a tag can also push a build tag.
+
+A call that gets no answer, HTTP 429 or a server error is made again up to three
+times, after 1, 4 and 10 seconds. Every other failure ends the method at once.
+
+```yaml
+type: "@dmc/forgejo/registry"
+name: forgejo-registry
+globalArguments:
+  apiUrl: https://forgejo.example.com
+```
+
+```bash
+swamp model method run forgejo-registry resolveImage \
+  --input image=acme/my-repo/my-image --input tag=testing
+```
+
+## `@dmc/forgejo-package` (webhook scheme)
+
+A scheme for a `swamp serve` webhook route: a push of a container tag to Forgejo
+starts a workflow.
+
+```yaml
+# webhook-routes/forgejo-package.yaml
+route: /hooks/forgejo-package
+workflow: deploy-image
+secret: "@vault=ci:forgejo-package-webhook"
+scheme: "@dmc/forgejo-package"
+config:
+  owner: acme
+  packages: [my-repo/my-image] # without the owner
+  versions: [testing] # container tags must be lower case
+  type: container # default
+```
+
+A delivery must pass each step:
+
+1. It has the headers `X-Forgejo-Signature`, `X-Forgejo-Event-Type` and
+   `X-Forgejo-Delivery`, and the signature is the HMAC-SHA256 of the raw body
+   with the route's secret. Otherwise the answer is 401. An empty secret never
+   passes.
+2. It is a `package` event with the action `created`, and the type, owner, name
+   and version are the configured ones (exact matches; only the case of the
+   owner does not matter). Otherwise the answer is `200 {"status":"ignored"}`
+   with the reason, and no run starts. Forgejo shows such a delivery as
+   delivered.
+
+The workflow gets a small `webhook.body`, not Forgejo's payload: `event`,
+`action`, `type`, `owner` (in lower case, as in an image reference), `name`,
+`version` and `deliveryId`. Use `deliveryId` for tracing only: it comes from a
+header that the signature does not cover, so it cannot show that a delivery is
+new.
+
+```yaml
+# In the workflow
+trigger:
+  inputs:
+    image: '${{ webhook.body.owner + "/" + webhook.body.name }}'
+    tag: "${{ webhook.body.version }}"
+```
+
+Two things the scheme cannot do, so the workflow must:
+
+- **The payload has no digest.** Read it with `resolveImage`, also because the
+  tag can move again before the run starts.
+- **A signature has no time.** A recorded delivery can be sent again, also with
+  another `deliveryId`, and Forgejo also sends an event for each push of the
+  same tag. Stop when the digest is already deployed.
+
+In Forgejo, make the webhook on the user or organization that owns the package
+(Settings, Webhooks, Forgejo): content type `application/json`, the same secret,
+and only the package events. Make the secret yourself, for example 64 random
+characters. A Forgejo server that reaches swamp at a private address (a tailnet
+address is private too) needs that host in `ALLOWED_HOST_LIST` of the
+`[webhook]` section.
+
 ## Facts from the Forgejo source
 
 From Forgejo v16.0.6 (tag `v16.0.6`, commit 1aa1394):
@@ -357,11 +459,21 @@ From Forgejo v16.0.6 (tag `v16.0.6`, commit 1aa1394):
 - `PATCH /admin/users/{username}` needs `source_id` and `login_name` together;
   `ensureUser` sends source 0 (local) and the username.
 
+From the `forgejo` branch, read in December 2026:
+
+- `X-Forgejo-Signature` is the HMAC-SHA256 of the body in lowercase hex with no
+  prefix (`services/webhook/shared/payloader.go`).
+- `X-Forgejo-Event` is empty for a package event, because `Event()` has no case
+  for it; `X-Forgejo-Event-Type` is `package` (`modules/webhook/type.go`).
+- A push to the container registry sends one event for each manifest and tag, so
+  a build that pushes two tags sends two events
+  (`services/packages/container/manifest.go`).
+
 ## Development
 
 ```bash
-~/.swamp/deno/deno check extensions/models/forgejo_admin.ts extensions/models/forgejo_repo.ts extensions/models/forgejo_ci_guard.ts
-~/.swamp/deno/deno test -A extensions/models/
+~/.swamp/deno/deno check extensions/models/forgejo_admin.ts extensions/models/forgejo_repo.ts extensions/models/forgejo_ci_guard.ts extensions/models/forgejo_registry.ts extensions/webhooks/forgejo_package.ts
+~/.swamp/deno/deno test -A
 ```
 
 ## License
