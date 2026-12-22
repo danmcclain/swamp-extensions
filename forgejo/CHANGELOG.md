@@ -9,9 +9,7 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
-## Unreleased
-
-On a branch as version 2026.12.21.1, not published yet:
+## 2026.12.22.1 (2026-12-22)
 
 ci-guard `drain` and `resume` work on a live swamp: the extension declares
 `@swamp/ssh` as a dependency. Without it swamp refused the call to `drainModel`,

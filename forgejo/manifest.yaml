@@ -1,6 +1,6 @@
 manifestVersion: 1
 name: "@dmc/forgejo"
-version: "2026.12.21.1"
+version: "2026.12.22.1"
 description: "Forgejo site-administrator work over the API, dry run first: make a limited service account (restricted, private, repository limit) with a generated password, give it a repository with Actions and collaborators, make an access token with exact non-admin scopes, checked with GET /user, add a user as a collaborator to an existing repository, add an SSH public key for push and commit signing, protect a branch with push and merge allowlists, required approvals with an approvals allowlist, and required status checks per repository, and set the allowed merge styles (for example fast-forward only, to keep commit signatures), on many repositories at once; and, with a normal account's token (@dmc/forgejo/repo, no merge method): open a pull request, read its state and status checks, start a Forgejo Actions workflow and wait until a run ends, with failed job log tails; and a busy guard for @dmc/patch (@dmc/forgejo/ci-guard, read:user token only): busy while Actions jobs run on a runner pool, and drain and resume the pool through an ssh behavior, so patching the machines CI needs waits for the jobs. New passwords and tokens are sensitive outputs stored in the vault, never in data"
 dependencies:
   - "@swamp/ssh"
