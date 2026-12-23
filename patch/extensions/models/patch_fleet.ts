@@ -4208,6 +4208,16 @@ function accessOutcome(
   return "failed";
 }
 
+/**
+ * The detail of one host's access run: the last 400 characters of stdout, then, when the
+ * script wrote to stderr (a pre-flight refusal says why there), its last 400 characters.
+ */
+export function accessDetail(run: { stdout: string; stderr?: string }): string {
+  const out = tail(run.stdout, 400);
+  const err = tail((run.stderr ?? "").trim(), 400);
+  return err === "" ? out : `${out}\nstderr: ${err}`;
+}
+
 /** One host of an access method, and the script it runs. */
 interface AccessJob {
   host: string;
@@ -4318,7 +4328,7 @@ async function runAccess(
             outcome: accessOutcome(action, run.exitCode, result !== null),
             exitCode: run.exitCode,
             result,
-            detail: tail(run.stdout, 400),
+            detail: accessDetail(run),
             sudo: group.sudo,
           });
         }

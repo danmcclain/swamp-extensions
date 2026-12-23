@@ -326,7 +326,9 @@ installs the missing package with `apt-get install --no-install-recommends` or
 pre-flight only marks the package; the install runs in the auto step, with the
 package manager's output on stderr. The result line says `updaterInstalled`.
 `installUpdater: true` on a machine whose effective policy is not `auto` is a
-configuration error.
+configuration error. When a provision is refused or fails, its `accessRun`
+record has the end of the script's stderr in `detail`, so a refusal names its
+cause.
 The audit reads the installed scope (`auto-scope-mismatch`) and reports an
 `auto` host that does not install updates (`auto-install-off`).
 

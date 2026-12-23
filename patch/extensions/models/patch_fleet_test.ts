@@ -12285,3 +12285,16 @@ Deno.test("globalArguments: installUpdater true needs an auto policy, set or inh
     }).success,
   );
 });
+
+Deno.test("accessDetail: the stdout tail, then stderr when the script wrote there", () => {
+  assertEquals(
+    fleet.accessDetail({
+      stdout: "== root\n== preflight\n",
+      stderr:
+        "dnf-automatic is not installed: install it first, or set installUpdater: true\n",
+    }),
+    "== root\n== preflight\n\nstderr: dnf-automatic is not installed: install it first, or set installUpdater: true",
+  );
+  assertEquals(fleet.accessDetail({ stdout: "ok\n" }), "ok\n");
+  assertEquals(fleet.accessDetail({ stdout: "ok\n", stderr: " \n" }), "ok\n");
+});
