@@ -80,7 +80,7 @@ const GlobalArgsSchema = z.object({
     "Regex (first capture group) used to extract a comparable semver from the versionCommand output and the release tag",
   ),
   releaseApiUrl: z.string().url().optional().describe(
-    "Optional release API URL whose JSON `tag_name` is the latest upstream version, e.g. https://codeberg.org/api/v1/repos/forgejo/forgejo/releases/latest . When set, status/checkUpdate report whether an update is available.",
+    "Optional release API URL for the upstream version. A single release (JSON `tag_name`, e.g. https://codeberg.org/api/v1/repos/forgejo/forgejo/releases/latest) gives that release. A release list (a JSON array, e.g. https://codeberg.org/api/v1/repos/forgejo/forgejo/releases?limit=50) gives the highest version in it that matches versionRegex, without drafts and prereleases: use a list when the project publishes several lines, because releases/latest is the newest published, which can be an older line. When set, status/checkUpdate report whether an update is available.",
   ),
   osManaged: z.boolean().default(false).describe(
     "True when the app binary is delivered by the container's OS package manager (apk/apt/dnf), " +
@@ -580,7 +580,37 @@ export function cmpSemver(a: string, b: string): number {
   return 0;
 }
 
-/** Fetch the latest upstream version from the configured release API (JSON `tag_name`). */
+/**
+ * The upstream version in a release API answer. One release object gives its
+ * `tag_name`. A release list (GitHub, Gitea, Forgejo) gives the highest version
+ * that matches `regex`, without drafts and prereleases: a project that
+ * publishes several lines (an LTS and a current line) can publish an older line
+ * last, so the newest published release is not the newest version.
+ */
+export function releaseVersion(body: unknown, regex: string): string | null {
+  if (!Array.isArray(body)) {
+    const tag = (body as { tag_name?: unknown } | null)?.tag_name;
+    return extractSemver(typeof tag === "string" ? tag : null, regex);
+  }
+  const versions = body.flatMap((r) => {
+    const rel = r as {
+      tag_name?: unknown;
+      draft?: unknown;
+      prerelease?: unknown;
+    };
+    if (rel?.draft === true || rel?.prerelease === true) return [];
+    const v = extractSemver(
+      typeof rel?.tag_name === "string" ? rel.tag_name : null,
+      regex,
+    );
+    return v ? [v] : [];
+  });
+  if (versions.length === 0) return null;
+  versions.sort(cmpSemver);
+  return versions[versions.length - 1];
+}
+
+/** Fetch the latest upstream version from the configured release API. */
 async function fetchLatestVersion(ga: GlobalArgs): Promise<string | null> {
   if (!ga.releaseApiUrl) return null;
   try {
@@ -592,8 +622,7 @@ async function fetchLatestVersion(ga: GlobalArgs): Promise<string | null> {
       await res.body?.cancel();
       return null;
     }
-    const body = await res.json() as { tag_name?: string };
-    return extractSemver(body.tag_name ?? null, ga.versionRegex);
+    return releaseVersion(await res.json(), ga.versionRegex);
   } catch {
     return null;
   }

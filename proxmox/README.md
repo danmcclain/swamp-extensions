@@ -182,7 +182,12 @@ update detection), optional `healthUrl` (end-to-end HTTP readiness probe).
 - `status` — report running state, service health, version, snapshots, and (when
   `releaseApiUrl` is set) whether an update is available
 - `checkUpdate` — read-only: compare the installed version against the latest
-  upstream release tag; sets `updateAvailable`
+  upstream release tag; sets `updateAvailable`. `releaseApiUrl` can name one
+  release (`…/releases/latest`) or a release list (`…/releases?limit=50`). From
+  a list it takes the highest version, without drafts and prereleases. Use a
+  list for a project that publishes several lines (for example Forgejo, with an
+  LTS line and a current line): `releases/latest` is the newest _published_
+  release, which can be the older line.
 - `safeUpdate` — snapshot → update → validate → auto-rollback on failure.
   Refuses to run on an already-unhealthy container unless `force: true`. With
   `reach: ssh`, two more checks run before the snapshot, as the login and

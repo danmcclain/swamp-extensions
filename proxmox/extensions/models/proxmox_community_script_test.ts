@@ -15,6 +15,7 @@ import {
   extractSemver,
   model,
   parseUpdateCommand,
+  releaseVersion,
   sudoUpdateShell,
   updateNotRun,
   updateScriptProbeShell,
@@ -127,7 +128,71 @@ Deno.test("cmpSemver orders versions numerically, not lexically", () => {
   assertEquals(cmpSemver("2.0", "2.0.1") < 0, true);
 });
 
+// Codeberg's answer for Forgejo on 2026-12-17: the LTS line (15.x) was
+// published after the current line (17.x), so releases/latest was 15.0.14.
+const FORGEJO_RELEASES = [
+  { tag_name: "v15.0.14", draft: false, prerelease: false },
+  { tag_name: "v17.0.4", draft: false, prerelease: false },
+  { tag_name: "v17.0.3", draft: false, prerelease: false },
+  { tag_name: "v16.0.7", draft: false, prerelease: false },
+];
+const SEMVER = "(\\d+\\.\\d+\\.\\d+)";
+
+Deno.test("releaseVersion: one release gives its tag; a list gives the highest version, not the newest published", () => {
+  assertEquals(releaseVersion({ tag_name: "v15.0.14" }, SEMVER), "15.0.14");
+  assertEquals(releaseVersion(FORGEJO_RELEASES, SEMVER), "17.0.4");
+  // 17.0.10 > 17.0.9: numeric order, not the order of the strings.
+  assertEquals(
+    releaseVersion([{ tag_name: "v17.0.9" }, { tag_name: "v17.0.10" }], SEMVER),
+    "17.0.10",
+  );
+});
+
+Deno.test("releaseVersion: drafts, prereleases and tags without a version do not count", () => {
+  assertEquals(
+    releaseVersion([
+      { tag_name: "v17.0.4" },
+      { tag_name: "v18.0.0-rc1", prerelease: true },
+      { tag_name: "v19.0.0", draft: true },
+      { tag_name: "nightly" },
+      { name: "no tag" },
+      null,
+    ], SEMVER),
+    "17.0.4",
+  );
+  assertEquals(releaseVersion([], SEMVER), null);
+  assertEquals(releaseVersion([{ tag_name: "nightly" }], SEMVER), null);
+  assertEquals(releaseVersion({}, SEMVER), null);
+  assertEquals(releaseVersion(null, SEMVER), null);
+});
+
 // ---- checkUpdate ------------------------------------------------------------
+
+Deno.test("checkUpdate with a release list reports the highest version as latest", async () => {
+  const { context, getWrittenResources } = createModelTestContext({
+    globalArgs: {
+      ...baseArgs,
+      versionCommand: "/usr/local/bin/forgejo --version",
+      releaseApiUrl:
+        "https://codeberg.org/api/v1/repos/forgejo/forgejo/releases?limit=50",
+    },
+  });
+
+  await withMockedFetch(
+    () => new Response(JSON.stringify(FORGEJO_RELEASES), { status: 200 }),
+    () =>
+      withMockedCommand(
+        () =>
+          sshOut("forgejo version 16.0.6+gitea-1.22.0 (release name 16.0.6)"),
+        () => model.methods.checkUpdate.execute({}, asCtx(context)),
+      ),
+  );
+
+  const data = getWrittenResources()[0].data;
+  assertEquals(data.installedVersion, "16.0.6");
+  assertEquals(data.latestVersion, "17.0.4");
+  assertEquals(data.updateAvailable, true);
+});
 
 Deno.test("checkUpdate reports updateAvailable when installed < latest", async () => {
   const { context, getWrittenResources } = createModelTestContext({

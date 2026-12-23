@@ -9,6 +9,14 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## Unreleased
+
+`releaseApiUrl` can name a release list as well as one release. From a list,
+`status` and `checkUpdate` take the highest version that matches `versionRegex`,
+without drafts and prereleases. Before, a project that publishes several lines
+showed the wrong upstream version: Codeberg's `releases/latest` for Forgejo gave
+15.0.14 (LTS, published last) and not 17.0.4. No argument changes.
+
 ## 2026.12.06.1 (2026-12-07)
 
 New vm method readHostKey reads the ed25519 SSH host public key through the
