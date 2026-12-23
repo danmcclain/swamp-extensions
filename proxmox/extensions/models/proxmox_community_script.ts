@@ -80,7 +80,12 @@ const GlobalArgsSchema = z.object({
     "Regex (first capture group) used to extract a comparable semver from the versionCommand output and the release tag",
   ),
   releaseApiUrl: z.string().url().optional().describe(
-    "Optional release API URL for the upstream version. A single release (JSON `tag_name`, e.g. https://codeberg.org/api/v1/repos/forgejo/forgejo/releases/latest) gives that release. A release list (a JSON array, e.g. https://codeberg.org/api/v1/repos/forgejo/forgejo/releases?limit=50) gives the highest version in it that matches versionRegex, without drafts and prereleases: use a list when the project publishes several lines, because releases/latest is the newest published, which can be an older line. When set, status/checkUpdate report whether an update is available.",
+    "Optional release API URL for the upstream version. A single release (JSON `tag_name`, " +
+      "e.g. https://codeberg.org/api/v1/repos/forgejo/forgejo/releases/latest) gives that release. " +
+      "A release list (a JSON array, e.g. https://codeberg.org/api/v1/repos/forgejo/forgejo/releases?limit=50) " +
+      "gives the highest version in it that matches versionRegex, without drafts and prereleases: use a list " +
+      "when the project publishes several lines, because releases/latest is the newest published, which can " +
+      "be an older line. When set, status/checkUpdate report whether an update is available.",
   ),
   osManaged: z.boolean().default(false).describe(
     "True when the app binary is delivered by the container's OS package manager (apk/apt/dnf), " +
