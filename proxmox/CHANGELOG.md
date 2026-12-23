@@ -17,6 +17,11 @@ without drafts and prereleases. Before, a project that publishes several lines
 showed the wrong upstream version: Codeberg's `releases/latest` for Forgejo gave
 15.0.14 (LTS, published last) and not 17.0.4. No argument changes.
 
+The registry now lists the eleven extra vm methods (createFromImage, snapshot,
+migrate and the others) with their descriptions and arguments. Before, it listed
+none of them, because they were spread in from another file. They install and
+run as before.
+
 ## 2026.12.06.1 (2026-12-07)
 
 New vm method readHostKey reads the ed25519 SSH host public key through the
