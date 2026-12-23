@@ -37,6 +37,8 @@ export interface PolicyMachine {
   os?: boolean;
   osUpdatePolicy?: OsUpdatePolicy;
   osAutoScope?: OsAutoScope;
+  /** true = provisionAccess may install the host's updater package (auto only). */
+  installUpdater?: boolean;
   /** Present = the machine has a docker block (an app layer, not an OS action). */
   docker?: unknown;
   /** Present = a plugged model scans and upgrades the OS, not the built-in collector. */
@@ -49,6 +51,8 @@ export interface PolicyMachine {
 export interface PolicyGlobals {
   osUpdatePolicy?: OsUpdatePolicy;
   osAutoScope?: OsAutoScope;
+  /** The fleet default of installUpdater, for machines whose effective policy is auto. */
+  installUpdater?: boolean;
 }
 
 /** The policy a machine ends up with, and what its host's own updater installs. */
@@ -78,6 +82,12 @@ export interface Capabilities {
   docker: boolean;
   /** What the host's own updater installs; null unless the policy is auto and os is on. */
   autoUpdates: OsAutoScope | null;
+  /**
+   * provisionAccess may install the host's updater package (unattended-upgrades or
+   * dnf-automatic) when it is missing. Only when autoUpdates is not null: the machine's
+   * installUpdater, else the fleet's, else false.
+   */
+  installUpdater: boolean;
   /** pct may reach the machine as root in its container (a pct machine with the record). */
   pctExec: boolean;
 }
@@ -91,8 +101,8 @@ function isOneOf<T extends string>(
 
 /**
  * The effective policy of one machine. Throws when the configuration is inconsistent:
- * an unknown policy, or an osAutoScope on a machine whose effective policy is not auto
- * (whether it set the policy itself or inherited it).
+ * an unknown policy, or an osAutoScope or installUpdater: true on a machine whose
+ * effective policy is not auto (whether it set the policy itself or inherited it).
  */
 export function effectivePolicy(
   m: PolicyMachine,
@@ -113,6 +123,13 @@ export function effectivePolicy(
       `${host}: osAutoScope is set, but the effective osUpdatePolicy is ${policy}${
         inherited ? " (inherited from the fleet)" : ""
       }. osAutoScope applies only when the policy is auto: remove osAutoScope, or set osUpdatePolicy: auto`,
+    );
+  }
+  if (m.installUpdater === true && policy !== "auto") {
+    throw new Error(
+      `${host}: installUpdater is true, but the effective osUpdatePolicy is ${policy}${
+        inherited ? " (inherited from the fleet)" : ""
+      }. installUpdater applies only when the policy is auto: remove installUpdater, or set osUpdatePolicy: auto`,
     );
   }
   if (policy !== "auto") return { policy, autoScope: null };
@@ -145,6 +162,8 @@ export function capabilitiesFor(
     reboot,
     docker,
     autoUpdates: osOn && policy === "auto" ? autoScope : null,
+    installUpdater: osOn && policy === "auto" &&
+      (m.installUpdater ?? g.installUpdater ?? false) === true,
     pctExec: m.reach === "pct" && unsafeRecord(m, "pctExec") !== null,
   };
 }

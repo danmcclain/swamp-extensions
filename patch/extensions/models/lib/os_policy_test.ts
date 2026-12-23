@@ -167,6 +167,7 @@ Deno.test("capabilitiesFor: the matrix over policy, os, docker and pct", () => {
             reboot: p !== "scan-only",
             docker,
             autoUpdates: on && p === "auto" ? policy.osAutoScope! : null,
+            installUpdater: false,
             pctExec: pct.label.startsWith("pct with the record"),
           };
           assertEquals(
@@ -290,5 +291,70 @@ Deno.test("osRefusal: os false refuses an OS upgrade, but a reboot follows the p
       osUpdatePolicy: "scan-only",
     }, DEFAULTS)!,
     "reboot refused for ct9: osUpdatePolicy is scan-only",
+  );
+});
+
+Deno.test("capabilitiesFor: installUpdater comes from the machine, else the fleet, else false, and only for auto", () => {
+  const auto: PolicyMachine = { host: "a", osUpdatePolicy: "auto" };
+  assertEquals(capabilitiesFor(auto, {}).installUpdater, false);
+  assertEquals(
+    capabilitiesFor(auto, { installUpdater: true }).installUpdater,
+    true,
+  );
+  assertEquals(
+    capabilitiesFor({ ...auto, installUpdater: false }, {
+      installUpdater: true,
+    })
+      .installUpdater,
+    false,
+  );
+  assertEquals(
+    capabilitiesFor({ ...auto, installUpdater: true }, {}).installUpdater,
+    true,
+  );
+  // A fleet default of true does not reach managed or scan-only machines.
+  for (const osUpdatePolicy of ["managed", "scan-only"] as const) {
+    assertEquals(
+      capabilitiesFor({ host: "m", osUpdatePolicy }, { installUpdater: true })
+        .installUpdater,
+      false,
+    );
+  }
+  // os: false turns off auto updates, so there is nothing to install.
+  assertEquals(
+    capabilitiesFor({ ...auto, os: false, installUpdater: true }, {})
+      .installUpdater,
+    false,
+  );
+});
+
+Deno.test("effectivePolicy: installUpdater true on a machine whose policy is not auto is a configuration error", () => {
+  assertThrows(
+    () =>
+      effectivePolicy({
+        host: "m",
+        osUpdatePolicy: "managed",
+        installUpdater: true,
+      }, {}),
+    Error,
+    "installUpdater applies only when the policy is auto",
+  );
+  const inherited = assertThrows(
+    () =>
+      effectivePolicy({ host: "m", installUpdater: true }, {
+        osUpdatePolicy: "scan-only",
+      }),
+    Error,
+  );
+  assertStringIncludes(inherited.message, "(inherited from the fleet)");
+  // false is never a contradiction.
+  assertEquals(
+    effectivePolicy({
+      host: "m",
+      osUpdatePolicy: "managed",
+      installUpdater: false,
+    }, {})
+      .policy,
+    "managed",
   );
 });

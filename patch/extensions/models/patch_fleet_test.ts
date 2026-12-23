@@ -12246,3 +12246,42 @@ Deno.test("reboot: a guard's waitSec is the least wait, so a busy guard is asked
     assertEquals(callNames(t), ["ci busy", "ci busy", "ssh exec"]);
   });
 });
+
+Deno.test("globalArguments: installUpdater true needs an auto policy, set or inherited; the fleet default is false", () => {
+  const own = model.globalArguments.safeParse({
+    sshModel: "ssh",
+    machines: [{
+      host: "web1",
+      osUpdatePolicy: "managed",
+      installUpdater: true,
+    }],
+  });
+  assert(!own.success);
+  assertStringIncludes(
+    JSON.stringify(own.error.issues),
+    "installUpdater applies only when osUpdatePolicy is auto, but this machine sets osUpdatePolicy: managed",
+  );
+  const inherited = model.globalArguments.safeParse({
+    sshModel: "ssh",
+    machines: [{ host: "web1", installUpdater: true }],
+  });
+  assert(!inherited.success);
+  assertStringIncludes(
+    JSON.stringify(inherited.error.issues),
+    "web1 inherits osUpdatePolicy: managed from the fleet",
+  );
+  const ok = model.globalArguments.safeParse({
+    sshModel: "ssh",
+    machines: [{ host: "web1", osUpdatePolicy: "auto", installUpdater: true }],
+  });
+  assert(ok.success);
+  assertEquals(ok.data.installUpdater, false);
+  // A fleet default of true is allowed with managed machines: it reaches auto machines only.
+  assert(
+    model.globalArguments.safeParse({
+      sshModel: "ssh",
+      installUpdater: true,
+      machines: [{ host: "web1" }],
+    }).success,
+  );
+});

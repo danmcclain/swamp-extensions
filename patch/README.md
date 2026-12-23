@@ -314,8 +314,19 @@ files of its own, and never edits the package's files:
   drop-in that runs it.
 
 It refuses (exit 5, before any change) a Proxmox node (it needs
-`full-upgrade`), an apk or pacman host, and a host without the updater package
-(it never installs packages). A `managed` machine gets the files removed again.
+`full-upgrade`), an apk or pacman host, and a host without the updater package.
+A `managed` machine gets the files removed again.
+
+**`installUpdater`.** By default `@dmc/patch` never installs a package, so a
+missing `unattended-upgrades` or `dnf-automatic` refuses the provision. Set
+`installUpdater: true` on an `auto` machine (or as the fleet default in
+`globalArguments`, where it reaches `auto` machines only) and `provisionAccess`
+installs the missing package with `apt-get install --no-install-recommends` or
+`dnf install`, checks that the updater is there, then sets it up as above. The
+pre-flight only marks the package; the install runs in the auto step, with the
+package manager's output on stderr. The result line says `updaterInstalled`.
+`installUpdater: true` on a machine whose effective policy is not `auto` is a
+configuration error.
 The audit reads the installed scope (`auto-scope-mismatch`) and reports an
 `auto` host that does not install updates (`auto-install-off`).
 
@@ -449,7 +460,8 @@ Add a network rule that lets the scanner reach port 22 and little else.
 general-purpose VMs and servers, set `osUpdatePolicy: auto` (with the default
 `osAutoScope: security`). `provisionAccess` then turns on the distribution's
 own automatic **security** updates (`unattended-upgrades` or `dnf-automatic`)
-with automatic reboots **off** (see [OS update policy](#os-update-policy)).
+with automatic reboots **off** (see [OS update policy](#os-update-policy)). Add
+`installUpdater: true` if the image does not include the updater package.
 
 `@dmc/patch` then does what the host cannot: it **tracks** what each host has
 pending and installed, flags `needsReboot`, flags package changes it did not

@@ -37,6 +37,7 @@ const MANAGED: ProvisionInput = {
   from: ["192.0.2.131"],
   docker: false,
   autoUpdates: null,
+  installUpdater: false,
   sudo: { osUpgrade: true, osCheck: true, reboot: true, docker: false },
   dockerProjects: [],
 };
@@ -385,7 +386,7 @@ Deno.test("provisionScript sudo: the pre-flight refuses with exit 5 before the f
   const s = provisionScript(MANAGED);
   const block = [
     "if ! command -v sudo >/dev/null 2>&1 || ! command -v visudo >/dev/null 2>&1; then",
-    '  echo "sudo is not installed: install it first (this script never installs packages)" >&2',
+    '  echo "sudo is not installed: install it first (this script never installs sudo)" >&2',
     "  exit 5",
     "fi",
   ].join("\n");
@@ -488,6 +489,7 @@ Deno.test("provisionScript sudo: an auto login grants the reboot and the dnf che
   const s = provisionScript({
     ...MANAGED,
     autoUpdates: "security",
+    installUpdater: false,
     sudo: { osUpgrade: false, osCheck: true, reboot: true, docker: false },
   });
   const ids = [...s.matchAll(/^ {2}sudo_grant (\S+) /gm)].map((g) => g[1]);
@@ -512,7 +514,7 @@ Deno.test("provisionScript sudo: the result line names the granted and the missi
   const s = provisionScript(MANAGED);
   assertStringIncludes(
     s,
-    '"autoUpdates":%s,"sudoEntries":[%s],"sudoMissing":[%s]}\\n\' "$PATCH_USER" "$created" "$groups_removed" "$cache_refresh" "$docker_on" "$auto_json" "$sudo_granted" "$sudo_missing"',
+    '"autoUpdates":%s,"updaterInstalled":%s,"sudoEntries":[%s],"sudoMissing":[%s]}\\n\' "$PATCH_USER" "$created" "$groups_removed" "$cache_refresh" "$docker_on" "$auto_json" "${updater_installed:-false}" "$sudo_granted" "$sudo_missing"',
   );
 });
 
@@ -521,6 +523,7 @@ Deno.test("provisionScript sudo: the managed, auto and scan-only scripts pass ba
   await assertBashSyntax(provisionScript({
     ...MANAGED,
     autoUpdates: "all",
+    installUpdater: false,
     sudo: { osUpgrade: false, osCheck: true, reboot: true, docker: false },
   }));
   await assertBashSyntax(provisionScript({

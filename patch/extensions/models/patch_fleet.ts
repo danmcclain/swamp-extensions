@@ -588,6 +588,13 @@ const Machine = z.object({
       "security (security updates only) or all. Only valid on an auto machine; setting it " +
       "while the effective policy is managed or scan-only is a configuration error.",
   ),
+  installUpdater: z.boolean().optional().describe(
+    "true: on an auto machine, provisionAccess installs the host's updater package " +
+      "(unattended-upgrades or dnf-automatic) when it is missing, then sets it up. " +
+      "false: a missing updater refuses the provision (nothing is changed). Absent = " +
+      "inherit globalArguments.installUpdater. true on a machine whose effective policy " +
+      "is managed or scan-only is a configuration error.",
+  ),
   health: z.array(HealthCheck).default([]).describe(
     "Health checks used as the healthyAfter verdict for OS update / reboot / docker. " +
       "Every listed check must pass. Empty = reachability fallback. A machine with no checks " +
@@ -770,6 +777,17 @@ const Machine = z.object({
         `osAutoScope applies only when osUpdatePolicy is auto, but this machine sets osUpdatePolicy: ${m.osUpdatePolicy}`,
     });
   }
+  if (
+    m.installUpdater === true &&
+    (m.osUpdatePolicy === "managed" || m.osUpdatePolicy === "scan-only")
+  ) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["installUpdater"],
+      message:
+        `installUpdater applies only when osUpdatePolicy is auto, but this machine sets osUpdatePolicy: ${m.osUpdatePolicy}`,
+    });
+  }
 });
 
 const GlobalArgs = z.object({
@@ -784,6 +802,10 @@ const GlobalArgs = z.object({
   ),
   osAutoScope: OsAutoScope.default("security").describe(
     "The fleet default osAutoScope, used by a machine whose effective policy is auto.",
+  ),
+  installUpdater: z.boolean().default(false).describe(
+    "The fleet default installUpdater, used by a machine whose effective policy is auto. " +
+      "Default false: provisionAccess never installs a package unless it is set.",
   ),
   machines: z.array(Machine).default([]).describe("The decorated fleet"),
   access: AccessProfile.optional().describe(
@@ -802,6 +824,17 @@ const GlobalArgs = z.object({
         path: ["machines", i, "osAutoScope"],
         message:
           `osAutoScope applies only when osUpdatePolicy is auto, but ${m.host} inherits osUpdatePolicy: ${g.osUpdatePolicy} from the fleet`,
+      });
+    }
+    if (
+      m.installUpdater === true && m.osUpdatePolicy === undefined &&
+      g.osUpdatePolicy !== "auto"
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["machines", i, "installUpdater"],
+        message:
+          `installUpdater applies only when osUpdatePolicy is auto, but ${m.host} inherits osUpdatePolicy: ${g.osUpdatePolicy} from the fleet`,
       });
     }
   });
@@ -3919,6 +3952,7 @@ export function accessTargets(
           from: m.from ?? access.from,
           docker: caps.docker,
           autoUpdates: caps.autoUpdates,
+          installUpdater: caps.installUpdater,
           sudo: {
             osUpgrade: caps.osUpgrade,
             osCheck: caps.osCheck,

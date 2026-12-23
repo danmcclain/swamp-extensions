@@ -41,6 +41,7 @@ const INPUT: ProvisionInput = {
   from: FROM,
   docker: true,
   autoUpdates: null,
+  installUpdater: false,
   // Scan-only except for the docker helper and, because the login then has sudo, the dnf
   // check (capabilitiesFor). One project, of a docker host.
   sudo: { osUpgrade: false, osCheck: true, reboot: false, docker: true },
@@ -680,8 +681,8 @@ Deno.test("provisionScript auto: the pre-flight exits 5 before any change, and e
     for (
       const msg of [
         "auto OS updates are refused on a Proxmox node (it needs full-upgrade under @dmc/patch)",
-        "unattended-upgrades is not installed: install it first (this script never installs packages)",
-        "dnf-automatic is not installed: install it first (this script never installs packages)",
+        "unattended-upgrades is not installed: install it first, or set installUpdater: true",
+        "dnf-automatic is not installed: install it first, or set installUpdater: true",
         "auto OS updates are not supported on apk (Alpine)",
         "auto OS updates are not supported on pacman (Arch)",
         "auto OS updates are not supported on this host's package manager",
@@ -734,7 +735,7 @@ Deno.test("provisionScript auto: installs the scope's files, enables the timer w
   assertStringIncludes(apt, '-updates";');
   assertStringIncludes(
     apt,
-    `"docker":%s,"autoUpdates":%s,"sudoEntries":[%s],"sudoMissing":[%s]}\\n' "$PATCH_USER" "$created" "$groups_removed" "$cache_refresh" "$docker_on" "$auto_json" "$sudo_granted" "$sudo_missing"`,
+    `"docker":%s,"autoUpdates":%s,"updaterInstalled":%s,"sudoEntries":[%s],"sudoMissing":[%s]}\\n' "$PATCH_USER" "$created" "$groups_removed" "$cache_refresh" "$docker_on" "$auto_json" "\${updater_installed:-false}" "$sudo_granted" "$sudo_missing"`,
   );
 
   const dnf = provisionScript({ ...INPUT, autoUpdates: "security" });
@@ -749,6 +750,97 @@ Deno.test("provisionScript auto: installs the scope's files, enables the timer w
   assertStringIncludes(dnf, "systemctl cat dnf-automatic.timer");
   assertStringIncludes(dnf, "systemctl enable --now dnf-automatic.timer");
   assert(!dnf.includes('-updates";'), "security must not list -updates");
+});
+
+Deno.test("provisionScript installUpdater false: a missing updater refuses, and no package is installed", () => {
+  for (const autoUpdates of ["security", "all"] as const) {
+    const s = provisionScript({ ...INPUT, autoUpdates, installUpdater: false });
+    assert(!s.includes("auto_pkg=unattended-upgrades"));
+    assert(!s.includes("auto_pkg=dnf-automatic"));
+    // The install branch is in the script, but auto_pkg stays empty, so it never runs.
+    assertStringIncludes(s, "auto_pkg=\n");
+  }
+});
+
+Deno.test("provisionScript installUpdater true: a missing updater is marked in the pre-flight, installed in the auto step, and checked again", () => {
+  for (const autoUpdates of ["security", "all"] as const) {
+    const s = provisionScript({ ...INPUT, autoUpdates, installUpdater: true });
+    // No refusal for a missing updater: only Proxmox, apk, pacman, other, and sudo exit 5.
+    assert(
+      !s.includes("is not installed: install it first, or set installUpdater"),
+    );
+    assertEquals(occurrences(s, "exit 5"), 5);
+    const preflight = s.indexOf('echo "== preflight"');
+    const account = s.indexOf('echo "== account"');
+    const auto = s.indexOf('echo "== auto"');
+    for (
+      const mark of ["auto_pkg=unattended-upgrades", "auto_pkg=dnf-automatic"]
+    ) {
+      const at = s.indexOf(mark);
+      assert(
+        at > preflight && at < account,
+        `${mark} is outside the pre-flight`,
+      );
+    }
+    // The package managers run only in the auto step, never in the pre-flight.
+    const apt = s.indexOf(
+      'apt-get -q -y install --no-install-recommends "$auto_pkg" >&2',
+    );
+    const dnf = s.indexOf('dnf -q -y install "$auto_pkg" >&2');
+    assert(apt > auto && dnf > auto, "an install runs before the auto step");
+    assertStringIncludes(
+      s,
+      "$auto_pkg was installed, but unattended-upgrade is still missing",
+    );
+    assertStringIncludes(
+      s,
+      "$auto_pkg was installed, but /usr/bin/dnf-automatic is still missing",
+    );
+    // The install comes before the updater's config is written and its timer enabled.
+    assert(apt < s.indexOf('install_file "$APT_AUTO"'));
+    assert(dnf < s.indexOf('install_file "$DNF_AUTO_CONF"'));
+    assertStringIncludes(s, "updater_installed=true");
+  }
+});
+
+Deno.test("provisionScript installUpdater: every script passes bash -n", async () => {
+  await assertBashSyntax(
+    provisionScript({
+      ...INPUT,
+      autoUpdates: "security",
+      installUpdater: true,
+    }),
+  );
+  await assertBashSyntax(
+    provisionScript({ ...INPUT, autoUpdates: "all", installUpdater: true }),
+  );
+});
+
+Deno.test("validateProvisionInput: installUpdater is a boolean, and true needs autoUpdates", () => {
+  assertEquals(
+    validateProvisionInput({
+      ...INPUT,
+      autoUpdates: "security",
+      installUpdater: true,
+    })
+      .installUpdater,
+    true,
+  );
+  assertThrows(
+    () =>
+      validateProvisionInput({
+        ...INPUT,
+        autoUpdates: null,
+        installUpdater: true,
+      }),
+    Error,
+    "installUpdater needs autoUpdates",
+  );
+  for (const installUpdater of [undefined, "yes", 1]) {
+    assertThrows(() =>
+      validateProvisionInput({ ...INPUT, installUpdater } as never)
+    );
+  }
 });
 
 Deno.test("provisionScript auto: never writes or names the distro's own updater files, or the package's dnf config", () => {

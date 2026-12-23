@@ -114,6 +114,13 @@ export interface ProvisionInput {
   docker: boolean;
   autoUpdates: OsAutoScope | null;
   /**
+   * true: when the host's updater (unattended-upgrades or dnf-automatic) is missing, the
+   * auto section installs it with the package manager before it sets it up. false: a
+   * missing updater refuses the provision in the pre-flight. Must be false when
+   * autoUpdates is null. Comes from capabilitiesFor, like autoUpdates.
+   */
+  installUpdater: boolean;
+  /**
    * Which privileged commands the login needs (see access_sudoers.ts). `osUpgrade` is the
    * managed upgrade, `osCheck` the cache-only update check as root (capabilitiesFor()),
    * `reboot` every policy but scan-only, `docker` the helper (docker machines
@@ -161,6 +168,14 @@ export function validateProvisionInput(i: ProvisionInput): ProvisionInput {
   ) {
     throw new Error('autoUpdates must be null, "security" or "all"');
   }
+  if (typeof i.installUpdater !== "boolean") {
+    throw new Error("installUpdater must be true or false");
+  }
+  if (i.installUpdater && i.autoUpdates === null) {
+    throw new Error(
+      "installUpdater needs autoUpdates: it installs the auto updater only",
+    );
+  }
   if (
     typeof i.sudo !== "object" || i.sudo === null ||
     typeof i.sudo.osUpgrade !== "boolean" ||
@@ -193,6 +208,7 @@ export function validateProvisionInput(i: ProvisionInput): ProvisionInput {
     from: [...i.from],
     docker: i.docker,
     autoUpdates: i.autoUpdates,
+    installUpdater: i.installUpdater,
     sudo: {
       osUpgrade: i.sudo.osUpgrade,
       osCheck: i.sudo.osCheck,
@@ -466,25 +482,31 @@ group_members() {
 
 /**
  * Auto, pre-flight: refuse before the script changes anything when this host cannot take
- * auto OS updates (exit 5). It sets auto_family to apt or dnf for the auto section. The
- * script never installs a package: the updater must already be there.
+ * auto OS updates (exit 5). It sets auto_family to apt or dnf for the auto section. With
+ * installUpdater false the updater must already be there. With installUpdater true a
+ * missing updater only sets auto_pkg, and the auto section installs it: the pre-flight
+ * itself never changes the host.
  */
-function autoPreflightBlock(): string {
+function autoPreflightBlock(installUpdater: boolean): string {
+  const missing = (pkg: string) =>
+    installUpdater
+      ? `auto_pkg=${pkg}`
+      : `echo "${pkg} is not installed: install it first, or set installUpdater: true" >&2
+    exit 5`;
   return `if [ -e /etc/pve ] || command -v pveversion >/dev/null 2>&1; then
   echo "auto OS updates are refused on a Proxmox node (it needs full-upgrade under @dmc/patch)" >&2
   exit 5
 fi
+auto_pkg=
 if command -v apt-get >/dev/null 2>&1; then
   auto_family=apt
   if ! command -v unattended-upgrade >/dev/null 2>&1; then
-    echo "unattended-upgrades is not installed: install it first (this script never installs packages)" >&2
-    exit 5
+    ${missing("unattended-upgrades")}
   fi
 elif command -v dnf >/dev/null 2>&1; then
   auto_family=dnf
   if [ ! -x /usr/bin/dnf-automatic ]; then
-    echo "dnf-automatic is not installed: install it first (this script never installs packages)" >&2
-    exit 5
+    ${missing("dnf-automatic")}
   fi
 elif [ -f /etc/alpine-release ]; then
   echo "auto OS updates are not supported on apk (Alpine)" >&2
@@ -503,18 +525,40 @@ fi
  * Auto: install the scope's config for the family the pre-flight found, enable the updater's
  * timer the way the cache section enables its own, and report the scope in the result line.
  * The pre-flight has already run, so an unknown family here is a bug, and it stops the run.
+ * When the pre-flight set auto_pkg (installUpdater), the updater package is installed
+ * first, with the package manager's output on stderr, and checked again after.
  */
 function autoInstallBlock(scope: OsAutoScope): string {
   return `echo "== auto"
 auto_json=${shQuote(JSON.stringify(scope))}
+updater_installed=false
 case "$auto_family" in
   apt)
+    if [ -n "$auto_pkg" ]; then
+      echo "installing $auto_pkg"
+      DEBIAN_FRONTEND=noninteractive apt-get -q update >&2
+      DEBIAN_FRONTEND=noninteractive apt-get -q -y install --no-install-recommends "$auto_pkg" >&2
+      if ! command -v unattended-upgrade >/dev/null 2>&1; then
+        echo "$auto_pkg was installed, but unattended-upgrade is still missing" >&2
+        exit 1
+      fi
+      updater_installed=true
+    fi
     ${installBlock("APT_AUTO", "0644", aptAutoConf(scope))}
     if command -v systemctl >/dev/null 2>&1 && systemctl cat apt-daily-upgrade.timer >/dev/null 2>&1; then
       systemctl enable --now apt-daily-upgrade.timer
     fi
     ;;
   dnf)
+    if [ -n "$auto_pkg" ]; then
+      echo "installing $auto_pkg"
+      dnf -q -y install "$auto_pkg" >&2
+      if [ ! -x /usr/bin/dnf-automatic ]; then
+        echo "$auto_pkg was installed, but /usr/bin/dnf-automatic is still missing" >&2
+        exit 1
+      fi
+      updater_installed=true
+    fi
     mkdir -p "\${DNF_AUTO_DROP_IN%/*}"
     chown root:root "\${DNF_AUTO_DROP_IN%/*}"
     chmod 0755 "\${DNF_AUTO_DROP_IN%/*}"
@@ -562,7 +606,7 @@ fi
  */
 function sudoPreflightBlock(): string {
   return `if ! command -v sudo >/dev/null 2>&1 || ! command -v visudo >/dev/null 2>&1; then
-  echo "sudo is not installed: install it first (this script never installs packages)" >&2
+  echo "sudo is not installed: install it first (this script never installs sudo)" >&2
   exit 5
 fi
 if [ -e "$SUDOERS" ] && ! is_managed "$SUDOERS"; then
@@ -794,7 +838,9 @@ sudo_missing=""
 export function provisionScript(input: ProvisionInput): string {
   const v = validateProvisionInput(input);
   const keyLine = authorizedKeysLine(v.publicKey, v.from);
-  const autoPreflight = v.autoUpdates === null ? "" : autoPreflightBlock();
+  const autoPreflight = v.autoUpdates === null
+    ? ""
+    : autoPreflightBlock(v.installUpdater);
   const sudoPreflight = needsSudo(v.sudo) ? sudoPreflightBlock() : "";
   const autoSection = v.autoUpdates === null
     ? autoRemoveBlock()
@@ -993,7 +1039,7 @@ else
 fi
 
 ${sudoSection(v.sudo)}
-printf '{"_kind":"patch-access-provision","user":"%s","created":%s,"groupsRemoved":[%s],"cacheRefresh":"%s","docker":%s,"autoUpdates":%s,"sudoEntries":[%s],"sudoMissing":[%s]}\\n' "$PATCH_USER" "$created" "$groups_removed" "$cache_refresh" "$docker_on" "$auto_json" "$sudo_granted" "$sudo_missing"
+printf '{"_kind":"patch-access-provision","user":"%s","created":%s,"groupsRemoved":[%s],"cacheRefresh":"%s","docker":%s,"autoUpdates":%s,"updaterInstalled":%s,"sudoEntries":[%s],"sudoMissing":[%s]}\\n' "$PATCH_USER" "$created" "$groups_removed" "$cache_refresh" "$docker_on" "$auto_json" "\${updater_installed:-false}" "$sudo_granted" "$sudo_missing"
 `;
 }
 
