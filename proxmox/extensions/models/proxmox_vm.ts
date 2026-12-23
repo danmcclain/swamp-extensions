@@ -24,7 +24,11 @@ import {
   validateConnection,
   waitForTask,
 } from "./lib/proxmox.ts";
-import { vmExtraChecks, vmExtraMethods } from "./proxmox_vm_extras.ts";
+import {
+  vmExtraChecks,
+  type VmExtraContext,
+  vmExtraExecute,
+} from "./proxmox_vm_extras.ts";
 
 type VmGlobalArgs = z.infer<typeof ProxmoxConnectionArgs>;
 type PveAuth = Awaited<ReturnType<typeof resolveAuth>>;
@@ -398,6 +402,147 @@ function runTask(g: VmGlobalArgs, auth: PveAuth, upid: unknown) {
 }
 
 /** Swamp model definition for `@dmc/proxmox/vm`. */
+// The arguments of the methods whose execute is in proxmox_vm_extras.ts. They
+// are here, with each method's description, because swamp extension push lists
+// a method's description and arguments only from the behavior's own file.
+
+export const CreateFromImageArgs = z.object({
+  vmName: z.string().describe("VM name"),
+  vmid: z.number().int().optional().describe(
+    "Explicit VM ID to assign (default: auto-assigned by Proxmox)",
+  ),
+  importFrom: z.string().describe(
+    "Storage reference of the image to import (e.g., local:import/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2)",
+  ),
+  diskStorage: z.string().describe(
+    "Storage pool for the imported VM disk and cloud-init drive",
+  ),
+  memory: z.number().default(2048).describe("Memory in MB"),
+  cores: z.number().default(2).describe("CPU cores"),
+  networkBridge: z.string().default("vmbr0").describe("Network bridge"),
+  ciUser: z.string().optional().describe(
+    "Cloud-init username (e.g., rocky)",
+  ),
+  sshKeys: z.string().optional().describe(
+    "URL-encoded SSH public key(s) for cloud-init",
+  ),
+  ipConfig: z.string().default("ip=dhcp").describe(
+    "Cloud-init IP config (ip=dhcp or ip=x.x.x.x/24,gw=x.x.x.1)",
+  ),
+  cpu: z.string().default("Broadwell-noTSX").describe(
+    "QEMU CPU model. Broadwell-noTSX runs on hosts without TSX and can live-migrate between them; use Broadwell only when every host it may run on has TSX.",
+  ),
+  sockets: z.number().int().positive().default(1).describe(
+    "CPU sockets",
+  ),
+  ostype: z.string().default("l26").describe(
+    "Proxmox guest OS type (l26 = Linux 2.6+ kernel)",
+  ),
+  agent: z.boolean().default(true).describe(
+    "Enable the QEMU guest agent (start waits for its IP)",
+  ),
+  serialConsole: z.boolean().default(true).describe(
+    "Add a serial console (serial0: socket) — cloud images log boot output there",
+  ),
+  diskOptions: z.string().default("iothread=1,discard=on").describe(
+    "Extra options for the imported virtio0 disk",
+  ),
+  diskSize: z.number().int().positive().optional().describe(
+    "Grow the imported disk to this size in GiB before first boot (default: keep the image's size). Must not be smaller than the image.",
+  ),
+  bios: z.enum(["seabios", "ovmf"]).default("seabios").describe(
+    "Firmware. ovmf boots with UEFI and adds an EFI vars disk (efidisk0, 4m, no Secure Boot keys enrolled) on diskStorage; the image must have an EFI system partition.",
+  ),
+  machine: z.string().regex(/^[a-z0-9][a-z0-9._+-]*$/).optional()
+    .describe(
+      "QEMU machine type, e.g. q35 (default: Proxmox's default, i440fx)",
+    ),
+  pool: z.string()
+    .regex(POOL_NAME_RE, "pool must be one pool name")
+    .optional()
+    .describe(
+      "Pool to put the new VM in (it must exist). With a pool, VM.Allocate on /pool/{pool} is enough to create the VM, in place of VM.Allocate on /vms/{vmid}; rights on the pool outlive the VM, so they hold again for a VM made again with the same vmid",
+    ),
+});
+
+export const ConfigureCloudInitArgs = z.object({
+  vmName: z.string().describe("VM name"),
+  ciUser: z.string().optional().describe("Cloud-init username"),
+  sshKeys: z.string().optional().describe(
+    "URL-encoded SSH public key(s)",
+  ),
+  ipConfig: z.string().optional().describe(
+    "IP config (ip=dhcp or ip=x.x.x.x/24,gw=x.x.x.1)",
+  ),
+});
+
+export const SnapshotArgs = z.object({
+  vmName: z.string().describe("VM name"),
+  snapname: z.string().describe(
+    "Snapshot name (alphanumeric/underscore, no spaces)",
+  ),
+  description: z.string().optional().describe("Snapshot description"),
+});
+
+export const DeleteSnapshotArgs = z.object({
+  vmName: z.string().describe("VM name"),
+  snapname: z.string().describe("Snapshot name to delete"),
+});
+
+export const MoveDiskArgs = z.object({
+  vmName: z.string().describe("VM name"),
+  disk: z.string().default("virtio0").describe(
+    "Disk identifier to move (e.g. virtio0, scsi0)",
+  ),
+  targetStorage: z.string().describe("Destination storage pool name"),
+  deleteSource: z.boolean().default(true).describe(
+    "Delete the source disk after a successful move",
+  ),
+});
+
+export const ListSnapshotsArgs = z.object({
+  vmName: z.string().describe("VM name"),
+});
+
+export const LxcStopArgs = z.object({
+  ctName: z.string().describe("LXC container name"),
+});
+
+export const LxcStartArgs = z.object({
+  ctName: z.string().describe("LXC container name"),
+});
+
+export const LxcMoveVolumeArgs = z.object({
+  ctName: z.string().describe("LXC container name"),
+  volume: z.string().default("rootfs").describe(
+    "Volume identifier (e.g. rootfs, mp0)",
+  ),
+  targetStorage: z.string().describe("Destination storage pool name"),
+  deleteSource: z.boolean().default(true).describe(
+    "Delete the source volume after a successful move",
+  ),
+});
+
+export const GetConfigArgs = z.object({
+  vmName: z.string().describe("VM or LXC name"),
+  kind: z.enum(["qemu", "lxc"]).default("qemu").describe(
+    "Whether vmName is a QEMU VM or an LXC container",
+  ),
+});
+
+export const MigrateArgs = z.object({
+  vmName: z.string().describe("VM name to migrate"),
+  target: z.string().describe(
+    "Destination node name (e.g. pve2)",
+  ),
+  sourceNode: z.string().optional().describe(
+    "Source node name — overrides the model's globalArguments node. Use when the VM has already been migrated away from the default node.",
+  ),
+  online: z.boolean().default(true).describe(
+    "Live migration — VM keeps running during transfer",
+  ),
+});
+
 export const model = {
   type: "@dmc/proxmox/vm",
   version: "2026.12.06.1",
@@ -1308,6 +1453,98 @@ export const model = {
       },
     },
 
-    ...vmExtraMethods,
+    createFromImage: {
+      description:
+        "Create a VM by importing a cloud image disk — handles VM creation, disk import, and cloud-init drive in one step",
+      arguments: CreateFromImageArgs,
+      execute: (
+        args: z.output<typeof CreateFromImageArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.createFromImage(args, context),
+    },
+    configureCloudInit: {
+      description:
+        "Update cloud-init configuration on an existing VM (user, SSH keys, IP config)",
+      arguments: ConfigureCloudInitArgs,
+      execute: (
+        args: z.output<typeof ConfigureCloudInitArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.configureCloudInit(args, context),
+    },
+    snapshot: {
+      description: "Create a Proxmox VM snapshot",
+      arguments: SnapshotArgs,
+      execute: (
+        args: z.output<typeof SnapshotArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.snapshot(args, context),
+    },
+    deleteSnapshot: {
+      description: "Delete a Proxmox VM snapshot",
+      arguments: DeleteSnapshotArgs,
+      execute: (
+        args: z.output<typeof DeleteSnapshotArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.deleteSnapshot(args, context),
+    },
+    moveDisk: {
+      description:
+        "Move a VM's disk to a different storage backend (VM should be stopped first for safety)",
+      arguments: MoveDiskArgs,
+      execute: (
+        args: z.output<typeof MoveDiskArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.moveDisk(args, context),
+    },
+    listSnapshots: {
+      description: "List snapshots for a Proxmox VM",
+      arguments: ListSnapshotsArgs,
+      execute: (
+        args: z.output<typeof ListSnapshotsArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.listSnapshots(args, context),
+    },
+    lxcStop: {
+      description: "Stop a Proxmox LXC container",
+      arguments: LxcStopArgs,
+      execute: (
+        args: z.output<typeof LxcStopArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.lxcStop(args, context),
+    },
+    lxcStart: {
+      description: "Start a Proxmox LXC container",
+      arguments: LxcStartArgs,
+      execute: (
+        args: z.output<typeof LxcStartArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.lxcStart(args, context),
+    },
+    lxcMoveVolume: {
+      description:
+        "Move an LXC container's volume (rootfs or mount point) to a different storage backend",
+      arguments: LxcMoveVolumeArgs,
+      execute: (
+        args: z.output<typeof LxcMoveVolumeArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.lxcMoveVolume(args, context),
+    },
+    getConfig: {
+      description: "Read the raw config for a Proxmox VM or LXC container",
+      arguments: GetConfigArgs,
+      execute: (
+        args: z.output<typeof GetConfigArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.getConfig(args, context),
+    },
+    migrate: {
+      description:
+        "Live-migrate a VM to another Proxmox node. Requires shared storage (NFS/Ceph) — disk is not copied, only VM state is transferred.",
+      arguments: MigrateArgs,
+      execute: (
+        args: z.output<typeof MigrateArgs>,
+        context: VmExtraContext,
+      ) => vmExtraExecute.migrate(args, context),
+    },
   },
 };

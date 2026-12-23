@@ -8,6 +8,7 @@ import {
   withMockedCommand,
 } from "jsr:@systeminit/swamp-testing@0.20260604.20";
 import * as extras from "./proxmox_vm_extras.ts";
+import { model } from "./proxmox_vm.ts";
 
 /** createModelTestContext, with its context typed as the model's methods take it. */
 function testContext(options: Parameters<typeof createModelTestContext>[0]) {
@@ -20,7 +21,15 @@ function testContext(options: Parameters<typeof createModelTestContext>[0]) {
   };
 }
 
-const { vmExtraChecks, vmExtraMethods } = extras;
+const { vmExtraChecks, vmExtraExecute } = extras;
+
+/** The model's methods whose execute is in proxmox_vm_extras.ts. */
+const vmExtraMethods = Object.fromEntries(
+  Object.keys(vmExtraExecute).map((m) => [
+    m,
+    (model.methods as Record<string, unknown>)[m],
+  ]),
+) as Pick<typeof model.methods, keyof typeof vmExtraExecute>;
 
 const globalArgs = {
   apiUrl: "https://proxmox.test:8006",

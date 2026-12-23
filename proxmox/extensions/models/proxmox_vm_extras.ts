@@ -1,9 +1,21 @@
 import { z } from "npm:zod@4";
+import type {
+  ConfigureCloudInitArgs,
+  CreateFromImageArgs,
+  DeleteSnapshotArgs,
+  GetConfigArgs,
+  ListSnapshotsArgs,
+  LxcMoveVolumeArgs,
+  LxcStartArgs,
+  LxcStopArgs,
+  MigrateArgs,
+  MoveDiskArgs,
+  SnapshotArgs,
+} from "./proxmox_vm.ts";
 import {
   authHeaders,
   fetchWithCurl,
   hasUnresolvedAuth,
-  POOL_NAME_RE,
   type ProxmoxAuth,
   resolveAuth,
   type TlsOptions,
@@ -585,523 +597,639 @@ export interface VmExtraContext {
   ) => Promise<unknown>;
 }
 
-/** A method whose execute takes the parsed `arguments` and a VmExtraContext. */
-function method<S extends z.ZodType, R>(m: {
-  description: string;
-  arguments: S;
-  execute: (args: z.output<S>, context: VmExtraContext) => Promise<R>;
-}) {
-  return m;
-}
+/**
+ * The execute of each extra method of `@dmc/proxmox/vm`. Their descriptions and
+ * arguments are in proxmox_vm.ts, where swamp extension push can list them.
+ */
+export const vmExtraExecute = {
+  createFromImage: async (
+    args: z.output<typeof CreateFromImageArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const {
+      vmName,
+      importFrom,
+      diskStorage,
+      memory,
+      cores,
+      networkBridge,
+      ciUser,
+      sshKeys,
+      ipConfig,
+      cpu,
+      sockets,
+      ostype,
+      agent,
+      serialConsole,
+      diskOptions,
+      diskSize,
+      bios,
+      machine,
+      pool,
+    } = args;
+    context.logger.info(
+      "Creating VM {vmName} on {node} from image {importFrom}",
+      { vmName, node, importFrom },
+    );
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
 
-export const vmExtraMethods = {
-  createFromImage: method({
-    description:
-      "Create a VM by importing a cloud image disk — handles VM creation, disk import, and cloud-init drive in one step",
-    arguments: z.object({
-      vmName: z.string().describe("VM name"),
-      vmid: z.number().int().optional().describe(
-        "Explicit VM ID to assign (default: auto-assigned by Proxmox)",
-      ),
-      importFrom: z.string().describe(
-        "Storage reference of the image to import (e.g., local:import/Rocky-9-GenericCloud-Base.latest.x86_64.qcow2)",
-      ),
-      diskStorage: z.string().describe(
-        "Storage pool for the imported VM disk and cloud-init drive",
-      ),
-      memory: z.number().default(2048).describe("Memory in MB"),
-      cores: z.number().default(2).describe("CPU cores"),
-      networkBridge: z.string().default("vmbr0").describe("Network bridge"),
-      ciUser: z.string().optional().describe(
-        "Cloud-init username (e.g., rocky)",
-      ),
-      sshKeys: z.string().optional().describe(
-        "URL-encoded SSH public key(s) for cloud-init",
-      ),
-      ipConfig: z.string().default("ip=dhcp").describe(
-        "Cloud-init IP config (ip=dhcp or ip=x.x.x.x/24,gw=x.x.x.1)",
-      ),
-      cpu: z.string().default("Broadwell-noTSX").describe(
-        "QEMU CPU model. Broadwell-noTSX runs on hosts without TSX and can live-migrate between them; use Broadwell only when every host it may run on has TSX.",
-      ),
-      sockets: z.number().int().positive().default(1).describe(
-        "CPU sockets",
-      ),
-      ostype: z.string().default("l26").describe(
-        "Proxmox guest OS type (l26 = Linux 2.6+ kernel)",
-      ),
-      agent: z.boolean().default(true).describe(
-        "Enable the QEMU guest agent (start waits for its IP)",
-      ),
-      serialConsole: z.boolean().default(true).describe(
-        "Add a serial console (serial0: socket) — cloud images log boot output there",
-      ),
-      diskOptions: z.string().default("iothread=1,discard=on").describe(
-        "Extra options for the imported virtio0 disk",
-      ),
-      diskSize: z.number().int().positive().optional().describe(
-        "Grow the imported disk to this size in GiB before first boot (default: keep the image's size). Must not be smaller than the image.",
-      ),
-      bios: z.enum(["seabios", "ovmf"]).default("seabios").describe(
-        "Firmware. ovmf boots with UEFI and adds an EFI vars disk (efidisk0, 4m, no Secure Boot keys enrolled) on diskStorage; the image must have an EFI system partition.",
-      ),
-      machine: z.string().regex(/^[a-z0-9][a-z0-9._+-]*$/).optional()
-        .describe(
-          "QEMU machine type, e.g. q35 (default: Proxmox's default, i440fx)",
-        ),
-      pool: z.string()
-        .regex(POOL_NAME_RE, "pool must be one pool name")
-        .optional()
-        .describe(
-          "Pool to put the new VM in (it must exist). With a pool, VM.Allocate on /pool/{pool} is enough to create the VM, in place of VM.Allocate on /vms/{vmid}; rights on the pool outlive the VM, so they hold again for a VM made again with the same vmid",
-        ),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const {
-        vmName,
-        importFrom,
-        diskStorage,
-        memory,
-        cores,
-        networkBridge,
-        ciUser,
-        sshKeys,
-        ipConfig,
-        cpu,
-        sockets,
-        ostype,
-        agent,
-        serialConsole,
-        diskOptions,
-        diskSize,
-        bios,
-        machine,
-        pool,
-      } = args;
-      context.logger.info(
-        "Creating VM {vmName} on {node} from image {importFrom}",
-        { vmName, node, importFrom },
-      );
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
 
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
-
-      let vmid: number;
-      if (args.vmid != null) {
-        vmid = args.vmid;
-        log(`Using explicit VM ID: ${vmid}`);
-      } else {
-        log(`Fetching next available VM ID`);
-        const nextIdResp = await fetchWithCurl(
-          `${apiUrl}/api2/json/cluster/nextid`,
-          {
-            method: "GET",
-            headers,
-            tls,
-          },
-        );
-        if (!nextIdResp.ok) {
-          throw new Error(
-            `Failed to get next VM ID: ${await nextIdResp.text()}`,
-          );
-        }
-        vmid = parseInt((await nextIdResp.json()).data, 10);
-        log(`VM ID: ${vmid}`);
-      }
-
-      log(
-        `Creating VM "${vmName}" (${vmid}) with import-from=${importFrom}${
-          pool ? ` in pool ${pool}` : ""
-        }`,
-      );
-      const createParams = new URLSearchParams({
-        vmid: String(vmid),
-        name: vmName,
-        memory: String(memory),
-        cores: String(cores),
-        sockets: String(sockets),
-        cpu,
-        ostype,
-        agent: agent ? "1" : "0",
-        virtio0: [`${diskStorage}:0,import-from=${importFrom}`, diskOptions]
-          .filter(Boolean).join(","),
-        net0: `virtio,bridge=${networkBridge}`,
-        boot: "order=virtio0",
-        bios,
-      });
-      if (serialConsole) createParams.set("serial0", "socket");
-      if (bios === "ovmf") {
-        createParams.set(
-          "efidisk0",
-          `${diskStorage}:1,efitype=4m,pre-enrolled-keys=0`,
-        );
-      }
-      if (machine) createParams.set("machine", machine);
-      if (pool) createParams.set("pool", pool);
-
-      const createResp = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/qemu`,
+    let vmid: number;
+    if (args.vmid != null) {
+      vmid = args.vmid;
+      log(`Using explicit VM ID: ${vmid}`);
+    } else {
+      log(`Fetching next available VM ID`);
+      const nextIdResp = await fetchWithCurl(
+        `${apiUrl}/api2/json/cluster/nextid`,
         {
-          method: "POST",
-          headers: {
-            ...headers,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: createParams.toString(),
+          method: "GET",
+          headers,
           tls,
         },
       );
-      if (!createResp.ok) {
+      if (!nextIdResp.ok) {
         throw new Error(
-          `Failed to create VM: ${createResp.status} ${await createResp
-            .text()}`,
+          `Failed to get next VM ID: ${await nextIdResp.text()}`,
         );
       }
+      vmid = parseInt((await nextIdResp.json()).data, 10);
+      log(`VM ID: ${vmid}`);
+    }
 
-      const createUpid = (await createResp.json()).data;
-      log(`VM creation task started, waiting...`);
-      const createResult = await waitForTask(
-        apiUrl,
-        node,
-        createUpid,
-        auth,
-        tls,
+    log(
+      `Creating VM "${vmName}" (${vmid}) with import-from=${importFrom}${
+        pool ? ` in pool ${pool}` : ""
+      }`,
+    );
+    const createParams = new URLSearchParams({
+      vmid: String(vmid),
+      name: vmName,
+      memory: String(memory),
+      cores: String(cores),
+      sockets: String(sockets),
+      cpu,
+      ostype,
+      agent: agent ? "1" : "0",
+      virtio0: [`${diskStorage}:0,import-from=${importFrom}`, diskOptions]
+        .filter(Boolean).join(","),
+      net0: `virtio,bridge=${networkBridge}`,
+      boot: "order=virtio0",
+      bios,
+    });
+    if (serialConsole) createParams.set("serial0", "socket");
+    if (bios === "ovmf") {
+      createParams.set(
+        "efidisk0",
+        `${diskStorage}:1,efitype=4m,pre-enrolled-keys=0`,
       );
-      if (!createResult.success) {
-        throw new Error(`VM creation failed: ${createResult.exitstatus}`);
-      }
-      log(`VM ${vmid} created (${createResult.pollCount} polls)`);
+    }
+    if (machine) createParams.set("machine", machine);
+    if (pool) createParams.set("pool", pool);
 
-      // From here the VM exists. If finishing it fails, remove it again so
-      // a re-run is not blocked by its own half-built VM (vmid-free).
-      try {
-        if (diskSize != null) {
-          // import-from always copies the image at its own size; grow it now,
-          // before the first boot, so the guest's growpart sees the full disk.
-          log(`Growing virtio0 to ${diskSize}G`);
-          const resizeResp = await fetchWithCurl(
-            `${apiUrl}/api2/json/nodes/${node}/qemu/${vmid}/resize`,
-            {
-              method: "PUT",
-              headers: {
-                ...headers,
-                "Content-Type": "application/x-www-form-urlencoded",
-              },
-              body: new URLSearchParams({
-                disk: "virtio0",
-                size: `${diskSize}G`,
-              }).toString(),
-              tls,
-            },
-          );
-          if (!resizeResp.ok) {
-            throw new Error(
-              `Failed to grow virtio0 to ${diskSize}G: ${resizeResp.status} ${await resizeResp
-                .text()}`,
-            );
-          }
-          // Newer Proxmox runs the resize as a task (returns a UPID); older
-          // versions finish it inline (returns null).
-          const resizeUpid = (await resizeResp.json()).data;
-          if (
-            typeof resizeUpid === "string" && resizeUpid.startsWith("UPID:")
-          ) {
-            const resizeResult = await waitForTask(
-              apiUrl,
-              node,
-              resizeUpid,
-              auth,
-              tls,
-            );
-            if (!resizeResult.success) {
-              throw new Error(
-                `Growing virtio0 to ${diskSize}G failed: ${resizeResult.exitstatus}`,
-              );
-            }
-          }
-          log(`virtio0 is now ${diskSize}G`);
-        }
+    const createResp = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/qemu`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: createParams.toString(),
+        tls,
+      },
+    );
+    if (!createResp.ok) {
+      throw new Error(
+        `Failed to create VM: ${createResp.status} ${await createResp
+          .text()}`,
+      );
+    }
 
-        log(`Attaching cloud-init drive and configuring`);
-        const ciParams = new URLSearchParams({
-          ide2: `${diskStorage}:cloudinit`,
-          ipconfig0: ipConfig,
-        });
-        if (ciUser) ciParams.set("ciuser", ciUser);
-        // Proxmox requires sshkeys to be URL-encoded inside the form field (double-encode).
-        if (sshKeys) ciParams.set("sshkeys", encodeURIComponent(sshKeys));
+    const createUpid = (await createResp.json()).data;
+    log(`VM creation task started, waiting...`);
+    const createResult = await waitForTask(
+      apiUrl,
+      node,
+      createUpid,
+      auth,
+      tls,
+    );
+    if (!createResult.success) {
+      throw new Error(`VM creation failed: ${createResult.exitstatus}`);
+    }
+    log(`VM ${vmid} created (${createResult.pollCount} polls)`);
 
-        const ciResp = await fetchWithCurl(
-          `${apiUrl}/api2/json/nodes/${node}/qemu/${vmid}/config`,
+    // From here the VM exists. If finishing it fails, remove it again so
+    // a re-run is not blocked by its own half-built VM (vmid-free).
+    try {
+      if (diskSize != null) {
+        // import-from always copies the image at its own size; grow it now,
+        // before the first boot, so the guest's growpart sees the full disk.
+        log(`Growing virtio0 to ${diskSize}G`);
+        const resizeResp = await fetchWithCurl(
+          `${apiUrl}/api2/json/nodes/${node}/qemu/${vmid}/resize`,
           {
             method: "PUT",
             headers: {
               ...headers,
               "Content-Type": "application/x-www-form-urlencoded",
             },
-            body: ciParams.toString(),
+            body: new URLSearchParams({
+              disk: "virtio0",
+              size: `${diskSize}G`,
+            }).toString(),
             tls,
           },
         );
-        if (!ciResp.ok) {
+        if (!resizeResp.ok) {
           throw new Error(
-            `Failed to configure cloud-init: ${ciResp.status} ${await ciResp
+            `Failed to grow virtio0 to ${diskSize}G: ${resizeResp.status} ${await resizeResp
               .text()}`,
           );
         }
-        log(
-          `Cloud-init configured (user=${
-            ciUser ?? "default"
-          }, ipConfig=${ipConfig})`,
-        );
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        const removed = await destroyNewVm(
-          apiUrl,
-          node,
-          vmid,
-          auth,
-          tls,
-        );
-        throw new Error(
-          removed.ok
-            ? `${reason} — VM ${vmid} was removed again; it is safe to re-run createFromImage.`
-            : `${reason} — VM ${vmid} was left half-built and could not be removed (${removed.error}); delete it before re-running.`,
-        );
+        // Newer Proxmox runs the resize as a task (returns a UPID); older
+        // versions finish it inline (returns null).
+        const resizeUpid = (await resizeResp.json()).data;
+        if (
+          typeof resizeUpid === "string" && resizeUpid.startsWith("UPID:")
+        ) {
+          const resizeResult = await waitForTask(
+            apiUrl,
+            node,
+            resizeUpid,
+            auth,
+            tls,
+          );
+          if (!resizeResult.success) {
+            throw new Error(
+              `Growing virtio0 to ${diskSize}G failed: ${resizeResult.exitstatus}`,
+            );
+          }
+        }
+        log(`virtio0 is now ${diskSize}G`);
       }
 
-      const handle = await context.writeResource("vm", vmName, {
-        vmid,
-        vmName,
-        status: "stopped",
-        ip: null,
-        success: true,
-        ...(pool ? { pool } : {}),
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
+      log(`Attaching cloud-init drive and configuring`);
+      const ciParams = new URLSearchParams({
+        ide2: `${diskStorage}:cloudinit`,
+        ipconfig0: ipConfig,
       });
-      context.logger.info("Created VM {vmName} with vmid {vmid} on {node}", {
-        vmName,
-        vmid,
-        node,
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  configureCloudInit: method({
-    description:
-      "Update cloud-init configuration on an existing VM (user, SSH keys, IP config)",
-    arguments: z.object({
-      vmName: z.string().describe("VM name"),
-      ciUser: z.string().optional().describe("Cloud-init username"),
-      sshKeys: z.string().optional().describe(
-        "URL-encoded SSH public key(s)",
-      ),
-      ipConfig: z.string().optional().describe(
-        "IP config (ip=dhcp or ip=x.x.x.x/24,gw=x.x.x.1)",
-      ),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { vmName, ciUser, sshKeys, ipConfig } = args;
-      context.logger.info("Updating cloud-init on VM {vmName} on {node}", {
-        vmName,
-        node,
-      });
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
-
-      const auth = await resolveAuth(context.globalArgs);
-
-      const vm = await resolveVmId(
-        apiUrl,
-        node,
-        vmName,
-        auth,
-        tls,
-      );
-      log(`Found VM "${vmName}" → vmid ${vm.vmid}`);
-
-      const ciParams = new URLSearchParams();
       if (ciUser) ciParams.set("ciuser", ciUser);
+      // Proxmox requires sshkeys to be URL-encoded inside the form field (double-encode).
       if (sshKeys) ciParams.set("sshkeys", encodeURIComponent(sshKeys));
-      if (ipConfig) ciParams.set("ipconfig0", ipConfig);
-      if ([...ciParams].length === 0) {
-        throw new Error("No cloud-init params provided");
-      }
 
-      const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/config`,
+      const ciResp = await fetchWithCurl(
+        `${apiUrl}/api2/json/nodes/${node}/qemu/${vmid}/config`,
         {
           method: "PUT",
           headers: {
-            ...authHeaders(auth),
+            ...headers,
             "Content-Type": "application/x-www-form-urlencoded",
           },
           body: ciParams.toString(),
           tls,
         },
       );
-      if (!response.ok) {
+      if (!ciResp.ok) {
         throw new Error(
-          `Failed to configure cloud-init: ${response.status} ${await response
+          `Failed to configure cloud-init: ${ciResp.status} ${await ciResp
             .text()}`,
         );
       }
-      log(`Cloud-init updated on VM ${vm.vmid}`);
-
-      const handle = await context.writeResource("vm", vmName, {
-        vmid: vm.vmid,
-        vmName,
-        config: Object.fromEntries(ciParams),
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      context.logger.info("Updated cloud-init on VM {vmName} (vmid {vmid})", {
-        vmName,
-        vmid: vm.vmid,
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  snapshot: method({
-    description: "Create a Proxmox VM snapshot",
-    arguments: z.object({
-      vmName: z.string().describe("VM name"),
-      snapname: z.string().describe(
-        "Snapshot name (alphanumeric/underscore, no spaces)",
-      ),
-      description: z.string().optional().describe("Snapshot description"),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { vmName, snapname, description } = args;
-      context.logger.info(
-        "Creating snapshot {snapname} of VM {vmName} on {node}",
-        { snapname, vmName, node },
+      log(
+        `Cloud-init configured (user=${
+          ciUser ?? "default"
+        }, ipConfig=${ipConfig})`,
       );
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
-
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
-
-      const vm = await resolveVmId(
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      const removed = await destroyNewVm(
         apiUrl,
         node,
-        vmName,
+        vmid,
         auth,
         tls,
       );
-      log(`Found VM "${vmName}" → vmid ${vm.vmid}`);
+      throw new Error(
+        removed.ok
+          ? `${reason} — VM ${vmid} was removed again; it is safe to re-run createFromImage.`
+          : `${reason} — VM ${vmid} was left half-built and could not be removed (${removed.error}); delete it before re-running.`,
+      );
+    }
 
-      const body = new URLSearchParams({ snapname });
-      if (description) body.set("description", description);
+    const handle = await context.writeResource("vm", vmName, {
+      vmid,
+      vmName,
+      status: "stopped",
+      ip: null,
+      success: true,
+      ...(pool ? { pool } : {}),
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    context.logger.info("Created VM {vmName} with vmid {vmid} on {node}", {
+      vmName,
+      vmid,
+      node,
+    });
+    return { dataHandles: [handle] };
+  },
+  configureCloudInit: async (
+    args: z.output<typeof ConfigureCloudInitArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { vmName, ciUser, sshKeys, ipConfig } = args;
+    context.logger.info("Updating cloud-init on VM {vmName} on {node}", {
+      vmName,
+      node,
+    });
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
 
-      log(`Creating snapshot "${snapname}"`);
+    const auth = await resolveAuth(context.globalArgs);
+
+    const vm = await resolveVmId(
+      apiUrl,
+      node,
+      vmName,
+      auth,
+      tls,
+    );
+    log(`Found VM "${vmName}" → vmid ${vm.vmid}`);
+
+    const ciParams = new URLSearchParams();
+    if (ciUser) ciParams.set("ciuser", ciUser);
+    if (sshKeys) ciParams.set("sshkeys", encodeURIComponent(sshKeys));
+    if (ipConfig) ciParams.set("ipconfig0", ipConfig);
+    if ([...ciParams].length === 0) {
+      throw new Error("No cloud-init params provided");
+    }
+
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/config`,
+      {
+        method: "PUT",
+        headers: {
+          ...authHeaders(auth),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: ciParams.toString(),
+        tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to configure cloud-init: ${response.status} ${await response
+          .text()}`,
+      );
+    }
+    log(`Cloud-init updated on VM ${vm.vmid}`);
+
+    const handle = await context.writeResource("vm", vmName, {
+      vmid: vm.vmid,
+      vmName,
+      config: Object.fromEntries(ciParams),
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    context.logger.info("Updated cloud-init on VM {vmName} (vmid {vmid})", {
+      vmName,
+      vmid: vm.vmid,
+    });
+    return { dataHandles: [handle] };
+  },
+  snapshot: async (
+    args: z.output<typeof SnapshotArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { vmName, snapname, description } = args;
+    context.logger.info(
+      "Creating snapshot {snapname} of VM {vmName} on {node}",
+      { snapname, vmName, node },
+    );
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
+
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
+
+    const vm = await resolveVmId(
+      apiUrl,
+      node,
+      vmName,
+      auth,
+      tls,
+    );
+    log(`Found VM "${vmName}" → vmid ${vm.vmid}`);
+
+    const body = new URLSearchParams({ snapname });
+    if (description) body.set("description", description);
+
+    log(`Creating snapshot "${snapname}"`);
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/snapshot`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+        tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to create snapshot: ${response.status} ${await response
+          .text()}`,
+      );
+    }
+
+    const upid = (await response.json()).data;
+    const taskResult = await waitForTask(
+      apiUrl,
+      node,
+      upid,
+      auth,
+      tls,
+    );
+    if (!taskResult.success) {
+      throw new Error(`Snapshot creation failed: ${taskResult.exitstatus}`);
+    }
+    log(`Snapshot "${snapname}" created (${taskResult.pollCount} polls)`);
+    context.logger.info(
+      "Created snapshot {snapname} of VM {vmName} (vmid {vmid})",
+      { snapname, vmName, vmid: vm.vmid },
+    );
+
+    const handle = await context.writeResource("vm", `${vmName}-ops`, {
+      vmid: vm.vmid,
+      vmName,
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    return { dataHandles: [handle] };
+  },
+  deleteSnapshot: async (
+    args: z.output<typeof DeleteSnapshotArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { vmName, snapname } = args;
+    context.logger.info(
+      "Deleting snapshot {snapname} of VM {vmName} on {node}",
+      { snapname, vmName, node },
+    );
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
+
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
+
+    const vm = await resolveVmId(
+      apiUrl,
+      node,
+      vmName,
+      auth,
+      tls,
+    );
+    log(`Found VM "${vmName}" → vmid ${vm.vmid}`);
+
+    log(`Deleting snapshot "${snapname}"`);
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/snapshot/${
+        encodeURIComponent(snapname)
+      }`,
+      {
+        method: "DELETE",
+        headers,
+        tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to delete snapshot: ${response.status} ${await response
+          .text()}`,
+      );
+    }
+
+    const upid = (await response.json()).data;
+    const taskResult = await waitForTask(
+      apiUrl,
+      node,
+      upid,
+      auth,
+      tls,
+    );
+    if (!taskResult.success) {
+      throw new Error(`Snapshot deletion failed: ${taskResult.exitstatus}`);
+    }
+    log(`Snapshot "${snapname}" deleted (${taskResult.pollCount} polls)`);
+    context.logger.info(
+      "Deleted snapshot {snapname} of VM {vmName} (vmid {vmid})",
+      { snapname, vmName, vmid: vm.vmid },
+    );
+
+    const handle = await context.writeResource("vm", `${vmName}-ops`, {
+      vmid: vm.vmid,
+      vmName,
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    return { dataHandles: [handle] };
+  },
+  moveDisk: async (
+    args: z.output<typeof MoveDiskArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { vmName, disk, targetStorage, deleteSource } = args;
+    context.logger.info(
+      "Moving disk {disk} of VM {vmName} to storage {targetStorage}",
+      { disk, vmName, targetStorage },
+    );
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
+
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
+
+    const vm = await resolveVmId(
+      apiUrl,
+      node,
+      vmName,
+      auth,
+      tls,
+    );
+    log(`Found VM "${vmName}" → vmid ${vm.vmid} [${vm.status}]`);
+    if (vm.status === "running") {
+      log(
+        `Warning: VM is running — moving disk live. Stop it first for a safer migration.`,
+      );
+    }
+
+    const body = new URLSearchParams({
+      disk,
+      storage: targetStorage,
+      delete: deleteSource ? "1" : "0",
+    });
+
+    log(`Moving disk "${disk}" to storage "${targetStorage}"`);
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/move_disk`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: body.toString(),
+        tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to move disk: ${response.status} ${await response.text()}`,
+      );
+    }
+
+    const upid = (await response.json()).data;
+    const taskResult = await waitForTask(
+      apiUrl,
+      node,
+      upid,
+      auth,
+      tls,
+    );
+    if (!taskResult.success) {
+      throw new Error(`Disk move failed: ${taskResult.exitstatus}`);
+    }
+    log(
+      `Disk "${disk}" moved to "${targetStorage}" (${taskResult.pollCount} polls)`,
+    );
+    context.logger.info(
+      "Moved disk {disk} of VM {vmName} (vmid {vmid}) to storage {targetStorage}",
+      { disk, vmName, vmid: vm.vmid, targetStorage },
+    );
+
+    const handle = await context.writeResource("vm", `${vmName}-ops`, {
+      vmid: vm.vmid,
+      vmName,
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    return { dataHandles: [handle] };
+  },
+  listSnapshots: async (
+    args: z.output<typeof ListSnapshotsArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { vmName } = args;
+    context.logger.info("Listing snapshots of VM {vmName} on {node}", {
+      vmName,
+      node,
+    });
+
+    const auth = await resolveAuth(context.globalArgs);
+
+    const vm = await resolveVmId(
+      apiUrl,
+      node,
+      vmName,
+      auth,
+      tls,
+    );
+
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/snapshot`,
+      {
+        method: "GET",
+        headers: authHeaders(auth),
+        tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to list snapshots: ${response.status} ${await response
+          .text()}`,
+      );
+    }
+    const snapshots: Array<{ name: string }> = (await response.json()).data;
+    const names = snapshots.map((s) => s.name).filter((n) => n !== "current");
+
+    const handle = await context.writeResource("vm", `${vmName}-ops`, {
+      vmid: vm.vmid,
+      vmName,
+      success: true,
+      logs: `Snapshots: ${names.join(", ") || "(none)"}`,
+      timestamp: new Date().toISOString(),
+    });
+    context.logger.info("Listed {count} snapshots of VM {vmName}", {
+      count: names.length,
+      vmName,
+    });
+    return { dataHandles: [handle] };
+  },
+  lxcStop: async (
+    args: z.output<typeof LxcStopArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { ctName } = args;
+    context.logger.info("Stopping LXC {ctName} on {node}", {
+      ctName,
+      node,
+    });
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
+
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
+
+    const ct = await resolveLxcId(
+      apiUrl,
+      node,
+      ctName,
+      auth,
+      tls,
+    );
+    log(`Found LXC "${ctName}" → vmid ${ct.vmid} [${ct.status}]`);
+
+    if (ct.status === "stopped") {
+      log(`Already stopped`);
+    } else {
       const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/snapshot`,
+        `${apiUrl}/api2/json/nodes/${node}/lxc/${ct.vmid}/status/stop`,
         {
           method: "POST",
-          headers: {
-            ...headers,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: body.toString(),
-          tls,
-        },
-      );
-      if (!response.ok) {
-        throw new Error(
-          `Failed to create snapshot: ${response.status} ${await response
-            .text()}`,
-        );
-      }
-
-      const upid = (await response.json()).data;
-      const taskResult = await waitForTask(
-        apiUrl,
-        node,
-        upid,
-        auth,
-        tls,
-      );
-      if (!taskResult.success) {
-        throw new Error(`Snapshot creation failed: ${taskResult.exitstatus}`);
-      }
-      log(`Snapshot "${snapname}" created (${taskResult.pollCount} polls)`);
-      context.logger.info(
-        "Created snapshot {snapname} of VM {vmName} (vmid {vmid})",
-        { snapname, vmName, vmid: vm.vmid },
-      );
-
-      const handle = await context.writeResource("vm", `${vmName}-ops`, {
-        vmid: vm.vmid,
-        vmName,
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  deleteSnapshot: method({
-    description: "Delete a Proxmox VM snapshot",
-    arguments: z.object({
-      vmName: z.string().describe("VM name"),
-      snapname: z.string().describe("Snapshot name to delete"),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { vmName, snapname } = args;
-      context.logger.info(
-        "Deleting snapshot {snapname} of VM {vmName} on {node}",
-        { snapname, vmName, node },
-      );
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
-
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
-
-      const vm = await resolveVmId(
-        apiUrl,
-        node,
-        vmName,
-        auth,
-        tls,
-      );
-      log(`Found VM "${vmName}" → vmid ${vm.vmid}`);
-
-      log(`Deleting snapshot "${snapname}"`);
-      const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/snapshot/${
-          encodeURIComponent(snapname)
-        }`,
-        {
-          method: "DELETE",
           headers,
           tls,
         },
       );
       if (!response.ok) {
         throw new Error(
-          `Failed to delete snapshot: ${response.status} ${await response
-            .text()}`,
+          `Failed to stop LXC: ${response.status} ${await response.text()}`,
         );
       }
-
       const upid = (await response.json()).data;
       const taskResult = await waitForTask(
         apiUrl,
@@ -1111,91 +1239,67 @@ export const vmExtraMethods = {
         tls,
       );
       if (!taskResult.success) {
-        throw new Error(`Snapshot deletion failed: ${taskResult.exitstatus}`);
+        throw new Error(`LXC stop failed: ${taskResult.exitstatus}`);
       }
-      log(`Snapshot "${snapname}" deleted (${taskResult.pollCount} polls)`);
-      context.logger.info(
-        "Deleted snapshot {snapname} of VM {vmName} (vmid {vmid})",
-        { snapname, vmName, vmid: vm.vmid },
-      );
+      log(`LXC ${ct.vmid} stopped (${taskResult.pollCount} polls)`);
+    }
+    context.logger.info("LXC {ctName} (vmid {vmid}) is stopped", {
+      ctName,
+      vmid: ct.vmid,
+    });
 
-      const handle = await context.writeResource("vm", `${vmName}-ops`, {
-        vmid: vm.vmid,
-        vmName,
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
+    const handle = await context.writeResource("vm", `${ctName}-ops`, {
+      vmid: ct.vmid,
+      vmName: ctName,
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    return { dataHandles: [handle] };
+  },
+  lxcStart: async (
+    args: z.output<typeof LxcStartArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { ctName } = args;
+    context.logger.info("Starting LXC {ctName} on {node}", {
+      ctName,
+      node,
+    });
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
 
-  moveDisk: method({
-    description:
-      "Move a VM's disk to a different storage backend (VM should be stopped first for safety)",
-    arguments: z.object({
-      vmName: z.string().describe("VM name"),
-      disk: z.string().default("virtio0").describe(
-        "Disk identifier to move (e.g. virtio0, scsi0)",
-      ),
-      targetStorage: z.string().describe("Destination storage pool name"),
-      deleteSource: z.boolean().default(true).describe(
-        "Delete the source disk after a successful move",
-      ),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { vmName, disk, targetStorage, deleteSource } = args;
-      context.logger.info(
-        "Moving disk {disk} of VM {vmName} to storage {targetStorage}",
-        { disk, vmName, targetStorage },
-      );
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
 
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
+    const ct = await resolveLxcId(
+      apiUrl,
+      node,
+      ctName,
+      auth,
+      tls,
+    );
+    log(`Found LXC "${ctName}" → vmid ${ct.vmid} [${ct.status}]`);
 
-      const vm = await resolveVmId(
-        apiUrl,
-        node,
-        vmName,
-        auth,
-        tls,
-      );
-      log(`Found VM "${vmName}" → vmid ${vm.vmid} [${vm.status}]`);
-      if (vm.status === "running") {
-        log(
-          `Warning: VM is running — moving disk live. Stop it first for a safer migration.`,
-        );
-      }
-
-      const body = new URLSearchParams({
-        disk,
-        storage: targetStorage,
-        delete: deleteSource ? "1" : "0",
-      });
-
-      log(`Moving disk "${disk}" to storage "${targetStorage}"`);
+    if (ct.status === "running") {
+      log(`Already running`);
+    } else {
       const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/move_disk`,
+        `${apiUrl}/api2/json/nodes/${node}/lxc/${ct.vmid}/status/start`,
         {
           method: "POST",
-          headers: {
-            ...headers,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: body.toString(),
+          headers,
           tls,
         },
       );
       if (!response.ok) {
         throw new Error(
-          `Failed to move disk: ${response.status} ${await response.text()}`,
+          `Failed to start LXC: ${response.status} ${await response
+            .text()}`,
         );
       }
-
       const upid = (await response.json()).data;
       const taskResult = await waitForTask(
         apiUrl,
@@ -1205,501 +1309,263 @@ export const vmExtraMethods = {
         tls,
       );
       if (!taskResult.success) {
-        throw new Error(`Disk move failed: ${taskResult.exitstatus}`);
+        throw new Error(`LXC start failed: ${taskResult.exitstatus}`);
       }
+      log(`LXC ${ct.vmid} started (${taskResult.pollCount} polls)`);
+    }
+    context.logger.info("LXC {ctName} (vmid {vmid}) is running", {
+      ctName,
+      vmid: ct.vmid,
+    });
+
+    const handle = await context.writeResource("vm", `${ctName}-ops`, {
+      vmid: ct.vmid,
+      vmName: ctName,
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    return { dataHandles: [handle] };
+  },
+  lxcMoveVolume: async (
+    args: z.output<typeof LxcMoveVolumeArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { ctName, volume, targetStorage, deleteSource } = args;
+    context.logger.info(
+      "Moving volume {volume} of LXC {ctName} to storage {targetStorage}",
+      { volume, ctName, targetStorage },
+    );
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
+
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
+
+    const ct = await resolveLxcId(
+      apiUrl,
+      node,
+      ctName,
+      auth,
+      tls,
+    );
+    log(`Found LXC "${ctName}" → vmid ${ct.vmid} [${ct.status}]`);
+    if (ct.status === "running") {
       log(
-        `Disk "${disk}" moved to "${targetStorage}" (${taskResult.pollCount} polls)`,
+        `Warning: LXC is running — moving volume live. Stop it first for a safer migration.`,
       );
-      context.logger.info(
-        "Moved disk {disk} of VM {vmName} (vmid {vmid}) to storage {targetStorage}",
-        { disk, vmName, vmid: vm.vmid, targetStorage },
-      );
+    }
 
-      const handle = await context.writeResource("vm", `${vmName}-ops`, {
-        vmid: vm.vmid,
-        vmName,
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
+    const body = new URLSearchParams({
+      volume,
+      storage: targetStorage,
+      delete: deleteSource ? "1" : "0",
+    });
 
-  listSnapshots: method({
-    description: "List snapshots for a Proxmox VM",
-    arguments: z.object({
-      vmName: z.string().describe("VM name"),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { vmName } = args;
-      context.logger.info("Listing snapshots of VM {vmName} on {node}", {
-        vmName,
-        node,
-      });
-
-      const auth = await resolveAuth(context.globalArgs);
-
-      const vm = await resolveVmId(
-        apiUrl,
-        node,
-        vmName,
-        auth,
-        tls,
-      );
-
-      const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/snapshot`,
-        {
-          method: "GET",
-          headers: authHeaders(auth),
-          tls,
+    log(`Moving volume "${volume}" to storage "${targetStorage}"`);
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/lxc/${ct.vmid}/move_volume`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/x-www-form-urlencoded",
         },
+        body: body.toString(),
+        tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to move volume: ${response.status} ${await response
+          .text()}`,
       );
-      if (!response.ok) {
-        throw new Error(
-          `Failed to list snapshots: ${response.status} ${await response
-            .text()}`,
-        );
-      }
-      const snapshots: Array<{ name: string }> = (await response.json()).data;
-      const names = snapshots.map((s) => s.name).filter((n) => n !== "current");
+    }
 
-      const handle = await context.writeResource("vm", `${vmName}-ops`, {
-        vmid: vm.vmid,
+    const upid = (await response.json()).data;
+    const taskResult = await waitForTask(
+      apiUrl,
+      node,
+      upid,
+      auth,
+      tls,
+    );
+    if (!taskResult.success) {
+      throw new Error(`Volume move failed: ${taskResult.exitstatus}`);
+    }
+    log(
+      `Volume "${volume}" moved to "${targetStorage}" (${taskResult.pollCount} polls)`,
+    );
+    context.logger.info(
+      "Moved volume {volume} of LXC {ctName} (vmid {vmid}) to storage {targetStorage}",
+      { volume, ctName, vmid: ct.vmid, targetStorage },
+    );
+
+    const handle = await context.writeResource("vm", `${ctName}-ops`, {
+      vmid: ct.vmid,
+      vmName: ctName,
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    return { dataHandles: [handle] };
+  },
+  getConfig: async (
+    args: z.output<typeof GetConfigArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { vmName, kind } = args;
+    context.logger.info("Reading {kind} config of {vmName} on {node}", {
+      kind,
+      vmName,
+      node,
+    });
+
+    const auth = await resolveAuth(context.globalArgs);
+
+    const entity = kind === "lxc"
+      ? await resolveLxcId(
+        apiUrl,
+        node,
         vmName,
-        success: true,
-        logs: `Snapshots: ${names.join(", ") || "(none)"}`,
-        timestamp: new Date().toISOString(),
-      });
-      context.logger.info("Listed {count} snapshots of VM {vmName}", {
-        count: names.length,
+        auth,
+        tls,
+      )
+      : await resolveVmId(
+        apiUrl,
+        node,
         vmName,
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  lxcStop: method({
-    description: "Stop a Proxmox LXC container",
-    arguments: z.object({
-      ctName: z.string().describe("LXC container name"),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { ctName } = args;
-      context.logger.info("Stopping LXC {ctName} on {node}", {
-        ctName,
-        node,
-      });
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
-
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
-
-      const ct = await resolveLxcId(
-        apiUrl,
-        node,
-        ctName,
         auth,
         tls,
       );
-      log(`Found LXC "${ctName}" → vmid ${ct.vmid} [${ct.status}]`);
 
-      if (ct.status === "stopped") {
-        log(`Already stopped`);
-      } else {
-        const response = await fetchWithCurl(
-          `${apiUrl}/api2/json/nodes/${node}/lxc/${ct.vmid}/status/stop`,
-          {
-            method: "POST",
-            headers,
-            tls,
-          },
-        );
-        if (!response.ok) {
-          throw new Error(
-            `Failed to stop LXC: ${response.status} ${await response.text()}`,
-          );
-        }
-        const upid = (await response.json()).data;
-        const taskResult = await waitForTask(
-          apiUrl,
-          node,
-          upid,
-          auth,
-          tls,
-        );
-        if (!taskResult.success) {
-          throw new Error(`LXC stop failed: ${taskResult.exitstatus}`);
-        }
-        log(`LXC ${ct.vmid} stopped (${taskResult.pollCount} polls)`);
-      }
-      context.logger.info("LXC {ctName} (vmid {vmid}) is stopped", {
-        ctName,
-        vmid: ct.vmid,
-      });
-
-      const handle = await context.writeResource("vm", `${ctName}-ops`, {
-        vmid: ct.vmid,
-        vmName: ctName,
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  lxcStart: method({
-    description: "Start a Proxmox LXC container",
-    arguments: z.object({
-      ctName: z.string().describe("LXC container name"),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { ctName } = args;
-      context.logger.info("Starting LXC {ctName} on {node}", {
-        ctName,
-        node,
-      });
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
-
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
-
-      const ct = await resolveLxcId(
-        apiUrl,
-        node,
-        ctName,
-        auth,
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/${kind}/${entity.vmid}/config`,
+      {
+        method: "GET",
+        headers: authHeaders(auth),
         tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Failed to get config: ${response.status} ${await response.text()}`,
       );
-      log(`Found LXC "${ctName}" → vmid ${ct.vmid} [${ct.status}]`);
+    }
+    const config = (await response.json()).data;
 
-      if (ct.status === "running") {
-        log(`Already running`);
-      } else {
-        const response = await fetchWithCurl(
-          `${apiUrl}/api2/json/nodes/${node}/lxc/${ct.vmid}/status/start`,
-          {
-            method: "POST",
-            headers,
-            tls,
-          },
-        );
-        if (!response.ok) {
-          throw new Error(
-            `Failed to start LXC: ${response.status} ${await response
-              .text()}`,
-          );
-        }
-        const upid = (await response.json()).data;
-        const taskResult = await waitForTask(
-          apiUrl,
-          node,
-          upid,
-          auth,
-          tls,
-        );
-        if (!taskResult.success) {
-          throw new Error(`LXC start failed: ${taskResult.exitstatus}`);
-        }
-        log(`LXC ${ct.vmid} started (${taskResult.pollCount} polls)`);
-      }
-      context.logger.info("LXC {ctName} (vmid {vmid}) is running", {
-        ctName,
-        vmid: ct.vmid,
-      });
-
-      const handle = await context.writeResource("vm", `${ctName}-ops`, {
-        vmid: ct.vmid,
-        vmName: ctName,
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  lxcMoveVolume: method({
-    description:
-      "Move an LXC container's volume (rootfs or mount point) to a different storage backend",
-    arguments: z.object({
-      ctName: z.string().describe("LXC container name"),
-      volume: z.string().default("rootfs").describe(
-        "Volume identifier (e.g. rootfs, mp0)",
-      ),
-      targetStorage: z.string().describe("Destination storage pool name"),
-      deleteSource: z.boolean().default(true).describe(
-        "Delete the source volume after a successful move",
-      ),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { ctName, volume, targetStorage, deleteSource } = args;
-      context.logger.info(
-        "Moving volume {volume} of LXC {ctName} to storage {targetStorage}",
-        { volume, ctName, targetStorage },
-      );
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
-
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
-
-      const ct = await resolveLxcId(
-        apiUrl,
-        node,
-        ctName,
-        auth,
-        tls,
-      );
-      log(`Found LXC "${ctName}" → vmid ${ct.vmid} [${ct.status}]`);
-      if (ct.status === "running") {
-        log(
-          `Warning: LXC is running — moving volume live. Stop it first for a safer migration.`,
-        );
-      }
-
-      const body = new URLSearchParams({
-        volume,
-        storage: targetStorage,
-        delete: deleteSource ? "1" : "0",
-      });
-
-      log(`Moving volume "${volume}" to storage "${targetStorage}"`);
-      const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/lxc/${ct.vmid}/move_volume`,
-        {
-          method: "POST",
-          headers: {
-            ...headers,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: body.toString(),
-          tls,
-        },
-      );
-      if (!response.ok) {
-        throw new Error(
-          `Failed to move volume: ${response.status} ${await response
-            .text()}`,
-        );
-      }
-
-      const upid = (await response.json()).data;
-      const taskResult = await waitForTask(
-        apiUrl,
-        node,
-        upid,
-        auth,
-        tls,
-      );
-      if (!taskResult.success) {
-        throw new Error(`Volume move failed: ${taskResult.exitstatus}`);
-      }
-      log(
-        `Volume "${volume}" moved to "${targetStorage}" (${taskResult.pollCount} polls)`,
-      );
-      context.logger.info(
-        "Moved volume {volume} of LXC {ctName} (vmid {vmid}) to storage {targetStorage}",
-        { volume, ctName, vmid: ct.vmid, targetStorage },
-      );
-
-      const handle = await context.writeResource("vm", `${ctName}-ops`, {
-        vmid: ct.vmid,
-        vmName: ctName,
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  getConfig: method({
-    description: "Read the raw config for a Proxmox VM or LXC container",
-    arguments: z.object({
-      vmName: z.string().describe("VM or LXC name"),
-      kind: z.enum(["qemu", "lxc"]).default("qemu").describe(
-        "Whether vmName is a QEMU VM or an LXC container",
-      ),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { vmName, kind } = args;
-      context.logger.info("Reading {kind} config of {vmName} on {node}", {
+    const handle = await context.writeResource("vm", `${vmName}-ops`, {
+      vmid: entity.vmid,
+      vmName,
+      success: true,
+      logs: JSON.stringify(config, null, 2),
+      timestamp: new Date().toISOString(),
+    });
+    context.logger.info(
+      "Read {kind} config of {vmName} (vmid {vmid}): {keyCount} keys",
+      {
         kind,
         vmName,
-        node,
-      });
-
-      const auth = await resolveAuth(context.globalArgs);
-
-      const entity = kind === "lxc"
-        ? await resolveLxcId(
-          apiUrl,
-          node,
-          vmName,
-          auth,
-          tls,
-        )
-        : await resolveVmId(
-          apiUrl,
-          node,
-          vmName,
-          auth,
-          tls,
-        );
-
-      const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/${kind}/${entity.vmid}/config`,
-        {
-          method: "GET",
-          headers: authHeaders(auth),
-          tls,
-        },
-      );
-      if (!response.ok) {
-        throw new Error(
-          `Failed to get config: ${response.status} ${await response.text()}`,
-        );
-      }
-      const config = (await response.json()).data;
-
-      const handle = await context.writeResource("vm", `${vmName}-ops`, {
         vmid: entity.vmid,
-        vmName,
-        success: true,
-        logs: JSON.stringify(config, null, 2),
-        timestamp: new Date().toISOString(),
-      });
-      context.logger.info(
-        "Read {kind} config of {vmName} (vmid {vmid}): {keyCount} keys",
-        {
-          kind,
-          vmName,
-          vmid: entity.vmid,
-          keyCount: Object.keys(config ?? {}).length,
+        keyCount: Object.keys(config ?? {}).length,
+      },
+    );
+    return { dataHandles: [handle] };
+  },
+  migrate: async (
+    args: z.output<typeof MigrateArgs>,
+    context: VmExtraContext,
+  ) => {
+    const { apiUrl, node: defaultNode } = context.globalArgs;
+    const tls = tlsOptions(context.globalArgs);
+    const { vmName, target, sourceNode, online } = args;
+    const node = sourceNode ?? defaultNode;
+    const logs: string[] = [];
+    const log = (msg: string) => logs.push(msg);
+    context.logger.info(
+      "Migrating VM {vmName} from {sourceNode} to {target} (online={online})",
+      { vmName, sourceNode: node, target, online },
+    );
+
+    const auth = await resolveAuth(context.globalArgs);
+    const headers = authHeaders(auth);
+
+    const vm = await resolveVmId(
+      apiUrl,
+      node,
+      vmName,
+      auth,
+      tls,
+    );
+    log(`Found VM "${vmName}" → vmid ${vm.vmid} [${vm.status}] on ${node}`);
+
+    if (online && vm.status !== "running") {
+      log(`Warning: VM is not running — falling back to offline migration`);
+    }
+
+    const body = new URLSearchParams({
+      target,
+      online: online && vm.status === "running" ? "1" : "0",
+    });
+
+    log(
+      `Migrating vmid ${vm.vmid} from ${node} → ${target} (online=${
+        body.get("online")
+      })`,
+    );
+    const response = await fetchWithCurl(
+      `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/migrate`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/x-www-form-urlencoded",
         },
-      );
-      return { dataHandles: [handle] };
-    },
-  }),
-
-  migrate: method({
-    description:
-      "Live-migrate a VM to another Proxmox node. Requires shared storage (NFS/Ceph) — disk is not copied, only VM state is transferred.",
-    arguments: z.object({
-      vmName: z.string().describe("VM name to migrate"),
-      target: z.string().describe(
-        "Destination node name (e.g. pve2)",
-      ),
-      sourceNode: z.string().optional().describe(
-        "Source node name — overrides the model's globalArguments node. Use when the VM has already been migrated away from the default node.",
-      ),
-      online: z.boolean().default(true).describe(
-        "Live migration — VM keeps running during transfer",
-      ),
-    }),
-    execute: async (args, context) => {
-      const { apiUrl, node: defaultNode } = context.globalArgs;
-      const tls = tlsOptions(context.globalArgs);
-      const { vmName, target, sourceNode, online } = args;
-      const node = sourceNode ?? defaultNode;
-      const logs: string[] = [];
-      const log = (msg: string) => logs.push(msg);
-      context.logger.info(
-        "Migrating VM {vmName} from {sourceNode} to {target} (online={online})",
-        { vmName, sourceNode: node, target, online },
-      );
-
-      const auth = await resolveAuth(context.globalArgs);
-      const headers = authHeaders(auth);
-
-      const vm = await resolveVmId(
-        apiUrl,
-        node,
-        vmName,
-        auth,
+        body: body.toString(),
         tls,
+      },
+    );
+    if (!response.ok) {
+      throw new Error(
+        `Migration failed to start: ${response.status} ${await response
+          .text()}`,
       );
-      log(`Found VM "${vmName}" → vmid ${vm.vmid} [${vm.status}] on ${node}`);
+    }
 
-      if (online && vm.status !== "running") {
-        log(`Warning: VM is not running — falling back to offline migration`);
-      }
+    const upid = (await response.json()).data;
+    log(`Migration task started: ${upid}`);
 
-      const body = new URLSearchParams({
-        target,
-        online: online && vm.status === "running" ? "1" : "0",
-      });
+    const taskResult = await waitForTask(
+      apiUrl,
+      node,
+      upid,
+      auth,
+      tls,
+    );
+    if (!taskResult.success) {
+      throw new Error(`Migration failed: ${taskResult.exitstatus}`);
+    }
+    log(
+      `Migration complete (${taskResult.pollCount} polls) — VM is now on ${target}`,
+    );
 
-      log(
-        `Migrating vmid ${vm.vmid} from ${node} → ${target} (online=${
-          body.get("online")
-        })`,
-      );
-      const response = await fetchWithCurl(
-        `${apiUrl}/api2/json/nodes/${node}/qemu/${vm.vmid}/migrate`,
-        {
-          method: "POST",
-          headers: {
-            ...headers,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body: body.toString(),
-          tls,
-        },
-      );
-      if (!response.ok) {
-        throw new Error(
-          `Migration failed to start: ${response.status} ${await response
-            .text()}`,
-        );
-      }
-
-      const upid = (await response.json()).data;
-      log(`Migration task started: ${upid}`);
-
-      const taskResult = await waitForTask(
-        apiUrl,
-        node,
-        upid,
-        auth,
-        tls,
-      );
-      if (!taskResult.success) {
-        throw new Error(`Migration failed: ${taskResult.exitstatus}`);
-      }
-      log(
-        `Migration complete (${taskResult.pollCount} polls) — VM is now on ${target}`,
-      );
-
-      const handle = await context.writeResource("vm", `${vmName}-ops`, {
-        vmid: vm.vmid,
-        vmName,
-        sourceNode: node,
-        targetNode: target,
-        success: true,
-        logs: logs.join("\n"),
-        timestamp: new Date().toISOString(),
-      });
-      context.logger.info(
-        "Migrated VM {vmName} (vmid {vmid}) from {sourceNode} to {target}",
-        { vmName, vmid: vm.vmid, sourceNode: node, target },
-      );
-      return { dataHandles: [handle] };
-    },
-  }),
+    const handle = await context.writeResource("vm", `${vmName}-ops`, {
+      vmid: vm.vmid,
+      vmName,
+      sourceNode: node,
+      targetNode: target,
+      success: true,
+      logs: logs.join("\n"),
+      timestamp: new Date().toISOString(),
+    });
+    context.logger.info(
+      "Migrated VM {vmName} (vmid {vmid}) from {sourceNode} to {target}",
+      { vmName, vmid: vm.vmid, sourceNode: node, target },
+    );
+    return { dataHandles: [handle] };
+  },
 };

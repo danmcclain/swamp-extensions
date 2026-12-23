@@ -24,7 +24,7 @@ function testContext(options: Parameters<typeof createModelTestContext>[0]) {
   return { ...r, context: r.context as unknown as Ctx };
 }
 
-const { vmExtraChecks, vmExtraMethods } = extras;
+const { vmExtraChecks, vmExtraExecute } = extras;
 
 const TOKEN_ID = "swamp@pve!automation";
 const TOKEN_SECRET = "11111111-2222-3333-4444-555555555555";
@@ -110,12 +110,17 @@ Deno.test("@dmc/proxmox/vm has the base methods and every extra, but no spiceCon
       "sync",
     ]
   ) assert(m in model.methods, m);
-  for (const m of Object.keys(vmExtraMethods)) {
-    assert(m in model.methods, `extra ${m}`);
-    assertEquals(
-      (model.methods as Record<string, unknown>)[m],
-      (vmExtraMethods as Record<string, unknown>)[m],
-    );
+  // Each extra method is listed in the model with its own description and
+  // arguments (swamp extension push reads them from proxmox_vm.ts), and its
+  // execute is the one in proxmox_vm_extras.ts.
+  for (const m of Object.keys(vmExtraExecute)) {
+    const method = (model.methods as Record<
+      string,
+      { description?: unknown; arguments?: { parse?: unknown } }
+    >)[m];
+    assert(method, `extra ${m}`);
+    assert(typeof method.description === "string", `${m} description`);
+    assert(typeof method.arguments?.parse === "function", `${m} arguments`);
   }
   assertFalse("spiceConnect" in model.methods);
   for (const c of Object.keys(vmExtraChecks)) {
