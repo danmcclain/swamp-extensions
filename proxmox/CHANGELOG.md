@@ -9,7 +9,7 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
-## Unreleased
+## 2026.12.23.1 (2026-12-23)
 
 `releaseApiUrl` can name a release list as well as one release. From a list,
 `status` and `checkUpdate` take the highest version that matches `versionRegex`,

@@ -1900,7 +1900,7 @@ const PrivilegesSchema = z.object({
 /** Model definition: manage a PVE community-scripts LXC with safe updates. */
 export const model = {
   type: "@dmc/proxmox/community-script",
-  version: "2026.11.03.1",
+  version: "2026.12.23.1",
   upgrades: [
     {
       toVersion: "2026.09.30.1",
@@ -1912,6 +1912,12 @@ export const model = {
       toVersion: "2026.11.03.1",
       description:
         "Add reach (default pct), ctHost and nodeModel; node is needed only with reach pct",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.23.1",
+      description:
+        "No schema change: releaseApiUrl may name a release list, and the highest version in it is the latest",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],
