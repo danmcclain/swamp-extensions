@@ -43,6 +43,8 @@ interface Ctx {
     data: unknown,
   ) => Promise<{ name: string }>;
   readResource?: (name: string) => Promise<Record<string, unknown> | null>;
+  /** Aborted when the run is cancelled. */
+  signal?: AbortSignal;
 }
 
 const VmNameArg = z.string().describe("VM name to manage");
@@ -71,7 +73,40 @@ const ShutdownArgs = z.object({
   ),
 });
 
-const DeleteArgs = z.object({ vmName: VmNameArg });
+const DeleteArgs = z.object({
+  vmName: VmNameArg,
+  waitForClonesSeconds: z.number().int().min(0).max(3600).default(0).describe(
+    "For a template: when Proxmox refuses the delete because a linked clone still exists, try again for up to this many seconds (default 0: fail at once). It never deletes a clone",
+  ),
+});
+
+/** Seconds between two delete attempts while a linked clone exists. */
+const CLONE_POLL_SECONDS = 10;
+
+/**
+ * True for the exit status of a delete that Proxmox refused because a linked
+ * clone still uses the template's base disk. qemu-server checks this before it
+ * removes anything ("base volume '...' is still in use by linked cloned"), and
+ * pve-storage says "linked clones", so another attempt is safe.
+ */
+export function isLinkedCloneRefusal(exitstatus: unknown): boolean {
+  return typeof exitstatus === "string" &&
+    /base volume .* is still in use by linked clone/.test(exitstatus);
+}
+
+/** Wait, but not longer than until the run is cancelled. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done);
+  });
+}
 
 const CreateArgs = z.object({
   vmName: VmNameArg,
@@ -545,7 +580,7 @@ export const MigrateArgs = z.object({
 
 export const model = {
   type: "@dmc/proxmox/vm",
-  version: "2026.12.06.1",
+  version: "2026.12.25.1",
   globalArguments: ProxmoxConnectionArgs,
   upgrades: [
     {
@@ -588,6 +623,12 @@ export const model = {
       toVersion: "2026.12.06.1",
       description:
         "Additive: new method readHostKey reads the VM's /etc/ssh/ssh_host_ed25519_key.pub through the guest agent and records the checked key and its fingerprint (resource hostKey), for an SSH host key pin. lookup, start, stop, shutdown, setBootOrder, setConfig, convertToTemplate and sync now keep the pool that the prior vm resource of the same vmid recorded. No argument changes",
+      upgradeAttributes: dropRemovedAuthArgs,
+    },
+    {
+      toVersion: "2026.12.25.1",
+      description:
+        "Additive: delete takes an optional waitForClonesSeconds, to wait until a template's last linked clone is gone. Existing calls are unchanged",
       upgradeAttributes: dropRemovedAuthArgs,
     },
   ],
@@ -974,10 +1015,10 @@ export const model = {
 
     delete: {
       description:
-        "Stop (if running) and delete a VM by name (succeeds if already gone). Needs: VM.Allocate, VM.PowerMgmt, VM.Audit.",
+        "Stop (if running) and delete a VM by name (succeeds if already gone). For a template, waitForClonesSeconds waits until its last linked clone is gone. Needs: VM.Allocate, VM.PowerMgmt, VM.Audit.",
       arguments: DeleteArgs,
-      execute: async (args: z.infer<typeof DeleteArgs>, context: Ctx) => {
-        const { vmName } = args;
+      execute: async (args: z.input<typeof DeleteArgs>, context: Ctx) => {
+        const { vmName, waitForClonesSeconds } = DeleteArgs.parse(args);
         const g = context.globalArgs;
         const log = createMethodLogger(context);
         log.info("Deleting VM {vmName} on node {node}", {
@@ -1030,19 +1071,43 @@ export const model = {
           });
         }
 
-        log.info("Sending delete command for VM {vmid}", { vmid: vm.vmid });
-        const upid = await pveCall(
-          g,
-          auth,
-          "DELETE",
-          nodePath(g, `/qemu/${vm.vmid}`),
-          `Deleting VM "${vmName}" (vmid ${vm.vmid})`,
-        );
-        const taskResult = await runTask(g, auth, upid);
-        if (!taskResult.success) {
-          throw new Error(
-            `VM "${vmName}" (vmid ${vm.vmid}) deletion failed: ${taskResult.exitstatus}`,
+        const deadline = Date.now() + waitForClonesSeconds * 1000;
+        let taskResult;
+        while (true) {
+          // A cancelled run must not delete anything later: serve lives on.
+          context.signal?.throwIfAborted();
+          log.info("Sending delete command for VM {vmid}", { vmid: vm.vmid });
+          const upid = await pveCall(
+            g,
+            auth,
+            "DELETE",
+            nodePath(g, `/qemu/${vm.vmid}`),
+            `Deleting VM "${vmName}" (vmid ${vm.vmid})`,
           );
+          taskResult = await runTask(g, auth, upid);
+          if (taskResult.success) break;
+          const left = deadline - Date.now();
+          if (!isLinkedCloneRefusal(taskResult.exitstatus) || left <= 0) {
+            throw new Error(
+              `VM "${vmName}" (vmid ${vm.vmid}) deletion failed: ${taskResult.exitstatus}`,
+            );
+          }
+          log.info(
+            "VM {vmid} still has a linked clone, trying again for {left} s",
+            { vmid: vm.vmid, left: Math.ceil(left / 1000) },
+          );
+          await sleep(
+            Math.min(left, CLONE_POLL_SECONDS * 1000),
+            context.signal,
+          );
+          // DELETE goes by number only, so check that the number still belongs
+          // to this template: someone can replace the VM during a long wait.
+          const now = (await listVms(g, auth)).find((v) => v.vmid === vm.vmid);
+          if (now?.name !== vmName || now.template !== 1) {
+            throw new Error(
+              `vmid ${vm.vmid} is no longer the template "${vmName}" (changed while waiting for its linked clones), not deleting it`,
+            );
+          }
         }
         log.info("VM {vmid} deleted ({polls} polls)", {
           vmid: vm.vmid,

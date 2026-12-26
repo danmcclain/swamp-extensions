@@ -268,6 +268,151 @@ Deno.test("delete stops a running VM, then deletes it", async () => {
   assertEquals(getWrittenResources()[0].data.status, "deleted");
 });
 
+const LINKED =
+  "base volume 'nfs:9200/base-9200-disk-0.qcow2' is still in use by linked cloned";
+
+/** A template whose delete task ends with each of these states in turn. */
+function templateDelete(...exits: string[]) {
+  return router({
+    "GET /nodes/pve/qemu": {
+      data: [{ vmid: 9200, name: "tpl", status: "stopped", template: 1 }],
+    },
+    "DELETE /nodes/pve/qemu/9200": { data: UPID },
+    [`GET /tasks/${encodeURIComponent(UPID)}/status`]: exits.map((
+      exitstatus,
+    ) => ({ data: { status: "stopped", exitstatus } })),
+  });
+}
+
+Deno.test("delete with waitForClonesSeconds tries again until the last linked clone is gone", async () => {
+  const { context, getWrittenResources } = testContext({ globalArgs });
+  const { seen, handler } = templateDelete(LINKED, "OK");
+  await withMockedCommand(handler, () =>
+    model.methods.delete.execute(
+      { vmName: "tpl", waitForClonesSeconds: 1 },
+      context,
+    ));
+  assertTokenOnly(seen);
+  assertEquals(seen.filter((s) => s.method === "DELETE").length, 2);
+  assertEquals(seen.filter((s) => s.method === "POST").length, 0);
+  assertEquals(getWrittenResources()[0].data.status, "deleted");
+});
+
+Deno.test("delete does not try again when the vmid is no longer that template", async () => {
+  const tpl = { vmid: 9200, name: "tpl", status: "stopped", template: 1 };
+  for (
+    const after of [
+      [], // gone
+      [{ ...tpl, name: "other" }], // another VM took the number
+      [{ ...tpl, template: 0 }], // replaced by a VM that is not a template
+      [{ ...tpl, vmid: 9300 }], // the name moved to another number
+    ]
+  ) {
+    const { context, getWrittenResources } = testContext({ globalArgs });
+    const { seen, handler } = router({
+      "GET /nodes/pve/qemu": [{ data: [tpl] }, { data: after }],
+      "DELETE /nodes/pve/qemu/9200": { data: UPID },
+      [`GET /tasks/${encodeURIComponent(UPID)}/status`]: {
+        data: { status: "stopped", exitstatus: LINKED },
+      },
+    });
+    await withMockedCommand(handler, () =>
+      assertRejects(
+        () =>
+          model.methods.delete.execute(
+            { vmName: "tpl", waitForClonesSeconds: 1 },
+            context,
+          ),
+        Error,
+        'no longer the template "tpl"',
+      ));
+    assertEquals(seen.filter((s) => s.method === "DELETE").length, 1);
+    assertEquals(getWrittenResources().length, 0);
+  }
+});
+
+Deno.test("delete stops waiting, and deletes nothing, when the run is cancelled", async () => {
+  const abort = new AbortController();
+  const { context, getWrittenResources } = testContext({
+    globalArgs,
+    signal: abort.signal,
+  });
+  const { seen, handler } = templateDelete(LINKED, "OK");
+  const started = Date.now();
+  const timer = setTimeout(() => abort.abort(new Error("cancelled")), 200);
+  await withMockedCommand(handler, () =>
+    assertRejects(
+      () =>
+        model.methods.delete.execute(
+          { vmName: "tpl", waitForClonesSeconds: 60 },
+          context,
+        ),
+      Error,
+      "cancelled",
+    ));
+  clearTimeout(timer);
+  assert(Date.now() - started < 4000, "it must stop within swamp's 4 s");
+  assertEquals(seen.filter((s) => s.method === "DELETE").length, 1);
+  assertEquals(getWrittenResources().length, 0);
+});
+
+Deno.test("delete fails when a linked clone is still there at the end of the wait", async () => {
+  const { context, getWrittenResources } = testContext({ globalArgs });
+  const { seen, handler } = templateDelete(LINKED);
+  await withMockedCommand(handler, () =>
+    assertRejects(
+      () =>
+        model.methods.delete.execute(
+          { vmName: "tpl", waitForClonesSeconds: 1 },
+          context,
+        ),
+      Error,
+      "still in use by linked cloned",
+    ));
+  assertEquals(seen.filter((s) => s.method === "DELETE").length, 2);
+  assertEquals(getWrittenResources().length, 0);
+});
+
+Deno.test("delete does not wait by default", async () => {
+  const { context } = testContext({ globalArgs });
+  const { seen, handler } = templateDelete(LINKED, "OK");
+  await withMockedCommand(handler, () =>
+    assertRejects(
+      () => model.methods.delete.execute({ vmName: "tpl" }, context),
+      Error,
+      "still in use by linked cloned",
+    ));
+  assertEquals(seen.filter((s) => s.method === "DELETE").length, 1);
+});
+
+Deno.test("delete with waitForClonesSeconds fails at once on any other error", async () => {
+  const { context } = testContext({ globalArgs });
+  const { seen, handler } = templateDelete("storage 'nfs' is not online", "OK");
+  await withMockedCommand(handler, () =>
+    assertRejects(
+      () =>
+        model.methods.delete.execute(
+          { vmName: "tpl", waitForClonesSeconds: 60 },
+          context,
+        ),
+      Error,
+      "is not online",
+    ));
+  assertEquals(seen.filter((s) => s.method === "DELETE").length, 1);
+});
+
+Deno.test("isLinkedCloneRefusal knows Proxmox's two texts and nothing else", () => {
+  assert(vmModule.isLinkedCloneRefusal(LINKED));
+  assert(
+    vmModule.isLinkedCloneRefusal(
+      "base volume 'base-9200-disk-0' is still in use by linked clones",
+    ),
+  );
+  for (const other of ["OK", "", undefined, null, "VM is locked (clone)"]) {
+    assertFalse(vmModule.isLinkedCloneRefusal(other));
+  }
+});
+
 Deno.test("delete succeeds when the VM is already gone", async () => {
   const { context, getWrittenResources } = testContext({
     globalArgs,

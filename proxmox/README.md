@@ -71,6 +71,10 @@ QEMU VM (and LXC) lifecycle: `lookup`, `start`, `stop`, `create`, `delete`,
   a pool, and `newid` picks its id (default: the next free id). It does nothing
   when a VM with that name exists. The `vm` resource records `durationMs`, the
   time from the request to the end of the clone task (polled each second).
+- `delete` — stop (if running) and delete a VM by name; it succeeds when the VM
+  is already gone. Proxmox refuses to delete a template while a linked clone of
+  it exists, before it removes anything. `waitForClonesSeconds` (default 0, at
+  most 3600) tries again until the last clone is gone; it never deletes a clone.
 - `convertToTemplate` — turn a stopped VM into a template. It does nothing for a
   template, and refuses a VM that is not stopped (it never stops one).
 - `shutdown` — shut a VM down cleanly (ACPI, or the guest agent when the VM has
