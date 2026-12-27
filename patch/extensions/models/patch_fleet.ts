@@ -4893,7 +4893,7 @@ export function guardedExecute<
 /** @dmc/patch/fleet model. */
 export const model = {
   type: "@dmc/patch/fleet",
-  version: "2026.12.20.1",
+  version: "2026.12.28.1",
   upgrades: [
     {
       toVersion: "2026.10.01.1",
@@ -4973,6 +4973,15 @@ export const model = {
         "which also take ignoreBusy / busyWaitSec / busyPollSec. The swamp-patch-docker " +
         "helper reads container health from the State JSON (Docker 29): re-run " +
         "provisionAccess on docker hosts to install it.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.28.1",
+      description:
+        "Additive globalArguments change, no migration needed: `installUpdater` (per " +
+        "machine or fleet default, default false) lets provisionAccess install a missing " +
+        "unattended-upgrades or dnf-automatic on an `auto` machine. The accessRun detail " +
+        "now ends with the script's stderr tail.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

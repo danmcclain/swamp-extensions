@@ -9,6 +9,15 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.28.1 (2026-12-28)
+
+- `installUpdater` lets `provisionAccess` install the auto updater: with `true`
+  on an `auto` machine (or as the fleet default), a missing
+  `unattended-upgrades` or `dnf-automatic` is installed instead of refusing the
+  provision; on a machine that is not `auto` it is a configuration error. apt
+  waits up to 300 s for a lock that `apt-daily` or cloud-init holds
+- Keep stderr in the access run detail, so a refused provision names its cause
+
 ## 2026.12.20.1 (2026-12-21)
 
 - Busy guards hold updates and reboots while a host is in use: a machine's

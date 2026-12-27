@@ -22,6 +22,7 @@ containers) through a single `@swamp/ssh` model.
   - [Accepted risks](#accepted-risks)
   - [Auditing access](#auditing-access)
   - [Recommended setup](#recommended-setup)
+  - [Upgrading from 2026.12.20.1](#upgrading-from-202612201)
   - [Upgrading from 2026.11.14.1](#upgrading-from-202611141)
   - [Upgrading from 2026.11.11.2](#upgrading-from-202611112)
   - [Upgrading from 2026.11.11.1](#upgrading-from-202611111)
@@ -510,6 +511,15 @@ installs packages). The docker inventory producer needs systemd (OpenRC hosts
 are refused for docker). Private registry images show `updateAvailable: null`
 (the producer has no registry credentials). `osUpdatePolicy: auto` supports apt
 and dnf only.
+
+### Upgrading from 2026.12.20.1
+
+- **No migration.** `installUpdater` is a new optional field (default `false`)
+  on a machine or in `globalArguments`. A fleet without it runs as before: a
+  missing updater package still refuses the provision of an `auto` machine. See
+  [OS update policy](#os-update-policy).
+- **A refused provision now names its cause.** The `accessRun` record's `detail`
+  ends with the script's stderr tail.
 
 ### Upgrading from 2026.11.14.1
 
