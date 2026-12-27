@@ -784,7 +784,19 @@ Deno.test("provisionScript installUpdater true: a missing updater is marked in t
     }
     // The package managers run only in the auto step, never in the pre-flight.
     const apt = s.indexOf(
-      'apt-get -q -y install --no-install-recommends "$auto_pkg" >&2',
+      'install --no-install-recommends "$auto_pkg" >&2',
+    );
+    // apt waits for a lock that apt-daily or cloud-init holds, and keeps the
+    // conffiles a person edited instead of stopping at a prompt.
+    assertStringIncludes(
+      s,
+      "apt-get -q -o DPkg::Lock::Timeout=300 update >&2",
+    );
+    assertStringIncludes(
+      s,
+      "apt-get -q -y -o DPkg::Lock::Timeout=300 \\\n" +
+        "        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \\\n" +
+        '        install --no-install-recommends "$auto_pkg" >&2',
     );
     const dnf = s.indexOf('dnf -q -y install "$auto_pkg" >&2');
     assert(apt > auto && dnf > auto, "an install runs before the auto step");

@@ -536,8 +536,10 @@ case "$auto_family" in
   apt)
     if [ -n "$auto_pkg" ]; then
       echo "installing $auto_pkg"
-      DEBIAN_FRONTEND=noninteractive apt-get -q update >&2
-      DEBIAN_FRONTEND=noninteractive apt-get -q -y install --no-install-recommends "$auto_pkg" >&2
+      DEBIAN_FRONTEND=noninteractive apt-get -q -o DPkg::Lock::Timeout=300 update >&2
+      DEBIAN_FRONTEND=noninteractive apt-get -q -y -o DPkg::Lock::Timeout=300 \\
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \\
+        install --no-install-recommends "$auto_pkg" >&2
       if ! command -v unattended-upgrade >/dev/null 2>&1; then
         echo "$auto_pkg was installed, but unattended-upgrade is still missing" >&2
         exit 1

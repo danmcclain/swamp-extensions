@@ -325,6 +325,12 @@ installs the missing package with `apt-get install --no-install-recommends` or
 `dnf install`, checks that the updater is there, then sets it up as above. The
 pre-flight only marks the package; the install runs in the auto step, with the
 package manager's output on stderr. The result line says `updaterInstalled`.
+apt waits up to 300 s for a lock that `apt-daily` or cloud-init holds, and keeps
+a conffile that a person edited. When the machine later goes back to `managed`,
+only `@dmc/patch`'s own files are removed: the package and the package's own
+config stay. On Debian and Ubuntu, the package's `20auto-upgrades` can keep
+unattended upgrades on, so remove or purge the package by hand if the host must
+not update itself.
 `installUpdater: true` on a machine whose effective policy is not `auto` is a
 configuration error. When a provision is refused or fails, its `accessRun`
 record has the end of the script's stderr in `detail`, so a refusal names its
