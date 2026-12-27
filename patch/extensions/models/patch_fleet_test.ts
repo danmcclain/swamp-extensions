@@ -12298,3 +12298,49 @@ Deno.test("accessDetail: the stdout tail, then stderr when the script wrote ther
   assertEquals(fleet.accessDetail({ stdout: "ok\n" }), "ok\n");
   assertEquals(fleet.accessDetail({ stdout: "ok\n", stderr: " \n" }), "ok\n");
 });
+
+/** Run the collector's kernel_compare with a fake `uname -r` and /boot listing. */
+async function runKernelCompare(
+  running: string,
+  installed: string[],
+): Promise<string> {
+  const lines = fleet.COLLECTOR_SCRIPT.split("\n");
+  const start = lines.indexOf("kernel_compare() {");
+  const fn = lines.slice(start, lines.indexOf("}", start) + 1).join("\n");
+  const script = [
+    `uname() { echo '${running}'; }`,
+    `ls() { printf '%s\\n' ${
+      installed.map((k) => `'/boot/vmlinuz-${k}'`).join(" ")
+    }; }`,
+    'needs_reboot=false; reason_json=null; set_reason() { reason_json="$1"; }',
+    fn,
+    "kernel_compare",
+    'echo "$needs_reboot $reason_json"',
+  ].join("\n");
+  const out = await new Deno.Command("bash", { args: ["-c", script] }).output();
+  return new TextDecoder().decode(out.stdout).trim();
+}
+
+Deno.test("kernel_compare orders kernels without their architecture", async () => {
+  // Rocky: el9_9.0.1 is a rebuild of el9_9, so the running kernel is the newest.
+  const old = "5.14.0-741.38.1.el9_9.x86_64";
+  const rebuild = "5.14.0-741.38.1.el9_9.0.1.x86_64";
+  assertEquals(await runKernelCompare(rebuild, [rebuild, old]), "false null");
+  assertEquals(
+    await runKernelCompare(old, [rebuild, old]),
+    `true kernel mismatch: running ${old}, installed ${rebuild}`,
+  );
+  // Names without a stripped architecture (Proxmox, Debian) still sort by version.
+  for (
+    const [a, b] of [
+      ["7.0.14-9-pve", "7.0.14-36-pve"],
+      ["6.12.99+deb13-amd64", "6.12.122+deb13-amd64"],
+    ]
+  ) {
+    assertEquals(await runKernelCompare(b, [a, b]), "false null");
+    assertEquals(
+      await runKernelCompare(a, [a, b]),
+      `true kernel mismatch: running ${a}, installed ${b}`,
+    );
+  }
+});
