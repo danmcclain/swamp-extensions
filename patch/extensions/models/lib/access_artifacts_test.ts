@@ -959,3 +959,99 @@ Deno.test("validateProvisionInput: the helper grant follows docker, and every pr
     );
   }
 });
+
+/**
+ * Run the auto step of a provision script against fake package managers. The step is cut
+ * from the real script, from `echo "== auto"` to the next section, and runs under
+ * `set -euo pipefail` as in the full script, with only the fakes on PATH (so a real package
+ * manager on the test host is never found). install_file only logs; systemctl always fails,
+ * so no timer is touched. `fakes` maps a command name to its exit code; a name that is not
+ * there does not exist.
+ */
+async function runAutoStep(
+  family: "apt" | "dnf",
+  fakes: Record<string, number>,
+): Promise<{ code: number; stdout: string; stderr: string; log: string }> {
+  const s = provisionScript({
+    ...INPUT,
+    autoUpdates: "security",
+    installUpdater: true,
+  });
+  const start = s.indexOf('echo "== auto"');
+  const next = s.indexOf('\necho "== ', start + 1);
+  const step = s.slice(start, next < 0 ? undefined : next + 1);
+  const dir = await Deno.makeTempDir();
+  try {
+    const bin = `${dir}/bin`;
+    await Deno.mkdir(bin);
+    for (const [name, code] of Object.entries({ systemctl: 1, ...fakes })) {
+      await Deno.writeTextFile(
+        `${bin}/${name}`,
+        `#!/bin/bash\necho "${name} $*" >> "${dir}/log"\nexit ${code}\n`,
+      );
+      await Deno.chmod(`${bin}/${name}`, 0o755);
+    }
+    const script = `set -euo pipefail
+install_file() { while IFS= read -r _; do :; done; echo "install_file $1" >> "${dir}/log"; }
+auto_family=${family}
+auto_pkg=${family === "apt" ? "unattended-upgrades" : "dnf-automatic"}
+APT_AUTO=${dir}/apt-auto DNF_AUTO_CONF=${dir}/dnf.conf DNF_AUTO_DROP_IN=${dir}/d/x.conf
+${step}
+echo "updater_installed=$updater_installed"
+`;
+    await Deno.writeTextFile(`${dir}/step.sh`, script);
+    await Deno.writeTextFile(`${dir}/log`, "");
+    // bash is started by its own path, because PATH holds only the fakes.
+    const out = await new Deno.Command("/bin/bash", {
+      args: [`${dir}/step.sh`],
+      env: { PATH: bin },
+      clearEnv: true,
+    }).output();
+    const dec = new TextDecoder();
+    return {
+      code: out.code,
+      stdout: dec.decode(out.stdout),
+      stderr: dec.decode(out.stderr),
+      log: await Deno.readTextFile(`${dir}/log`),
+    };
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
+Deno.test("auto step, run: a failed apt-get install stops the run before any config", async () => {
+  const r = await runAutoStep("apt", { "apt-get": 100 });
+  assert(r.code !== 0, "a failed install must fail the run");
+  assert(!r.stdout.includes("updater_installed=true"));
+  assert(!r.log.includes("install_file"), "no config after a failed install");
+  assertStringIncludes(r.log, "apt-get -q -o DPkg::Lock::Timeout=300 update");
+});
+
+Deno.test("auto step, run: an apt install that gives no unattended-upgrade exits 1", async () => {
+  const r = await runAutoStep("apt", { "apt-get": 0 });
+  assertEquals(r.code, 1);
+  assertStringIncludes(
+    r.stderr,
+    "unattended-upgrades was installed, but unattended-upgrade is still missing",
+  );
+  assert(!r.log.includes("install_file"));
+});
+
+Deno.test("auto step, run: a working apt install reports updaterInstalled, then writes the config", async () => {
+  const r = await runAutoStep("apt", { "apt-get": 0, "unattended-upgrade": 0 });
+  assertEquals(r.code, 0, r.stderr);
+  assertStringIncludes(r.stdout, "updater_installed=true");
+  const install = r.log.indexOf(
+    " install --no-install-recommends unattended-upgrades",
+  );
+  const config = r.log.indexOf("install_file");
+  assert(install >= 0 && config > install, r.log);
+});
+
+Deno.test("auto step, run: a failed dnf install stops the run before any config", async () => {
+  const r = await runAutoStep("dnf", { dnf: 1 });
+  assert(r.code !== 0, "a failed install must fail the run");
+  assert(!r.stdout.includes("updater_installed=true"));
+  assert(!r.log.includes("install_file"));
+  assertStringIncludes(r.log, "dnf -q -y install dnf-automatic");
+});
