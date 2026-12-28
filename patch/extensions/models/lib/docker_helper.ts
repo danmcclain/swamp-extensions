@@ -33,6 +33,8 @@ const ARG_COUNT = {
   ps: 1,
   inspect: 1,
   update: 1,
+  pull: 1,
+  up: 1,
   restore: 3,
   prune: 1,
 } as const;
@@ -184,6 +186,8 @@ const BODY = String
 #   swamp-patch-docker ps <project>
 #   swamp-patch-docker inspect <project>
 #   swamp-patch-docker update <project>
+#   swamp-patch-docker pull <project>
+#   swamp-patch-docker up <project>
 #   swamp-patch-docker restore <project> <image-ref> <image-id>
 #   swamp-patch-docker prune <image-id>
 #
@@ -200,7 +204,7 @@ die() {
 }
 
 usage() {
-  echo "usage: swamp-patch-docker ps|inspect|update <project>" >&2
+  echo "usage: swamp-patch-docker ps|inspect|update|pull|up <project>" >&2
   echo "       swamp-patch-docker restore <project> <image-ref> <image-id>" >&2
   echo "       swamp-patch-docker prune <image-id>" >&2
   exit 2
@@ -311,6 +315,21 @@ inspect_project() {
   done <<<"$ids"
 }
 
+# After a pull: one line per container of the project, @@PULLED|configImage|imageId, where imageId
+# is the image that the container's ref names now. When it differs from the container's own image,
+# the next up -d replaces the container. A ref with no local image gives an empty imageId.
+pulled_images() {
+  local rows line _id cref _rest img
+  rows="$(inspect_project)"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    IFS='|' read -r _id cref _rest <<<"$line"
+    valid_ref "$cref" || die "docker printed an image ref that is not valid"
+    img="$(docker image inspect --format '{{.Id}}' "$cref" 2>/dev/null)" || img=""
+    printf '@@PULLED|%s|%s\n' "$cref" "$img"
+  done <<<"$rows"
+}
+
 # Rolls one image back: the ref must be the image of a current container of the project, and the
 # image id must be present on this host. Then the ref is tagged to the old image, and the project
 # is recreated with it.
@@ -337,7 +356,7 @@ main() {
   local sub="$1"
   shift
   case "$sub" in
-    ps | inspect | update) [ "$#" -eq 1 ] || usage ;;
+    ps | inspect | update | pull | up) [ "$#" -eq 1 ] || usage ;;
     restore) [ "$#" -eq 3 ] || usage ;;
     prune) [ "$#" -eq 1 ] || usage ;;
     *) usage ;;
@@ -357,6 +376,11 @@ main() {
       compose pull
       compose up -d
       ;;
+    pull)
+      compose pull >&2
+      pulled_images
+      ;;
+    up) compose up -d ;;
     restore) restore_image "$2" "$3" ;;
   esac
 }

@@ -294,3 +294,43 @@ Deno.test("helperArgv: an image ref of up to 255 characters is accepted, one mor
     "image ref",
   );
 });
+
+Deno.test("helperArgv: pull and up take one project, like update", () => {
+  assertEquals(helperArgv("pull", "app"), [DOCKER_HELPER_PATH, "pull", "app"]);
+  assertEquals(helperArgv("up", "app"), [DOCKER_HELPER_PATH, "up", "app"]);
+  assertThrows(() => helperArgv("pull", "app", "x"), Error, "takes 1 argument");
+  assertThrows(() => helperArgv("up", "../x"), Error, "project name");
+});
+
+Deno.test("dockerHelperScript: pull sends compose's output to stderr and prints one @@PULLED line per container; up runs up -d", () => {
+  const s = dockerHelperScript(MANAGED_HEADER);
+  assertStringIncludes(
+    s,
+    'ps | inspect | update | pull | up) [ "$#" -eq 1 ] || usage ;;',
+  );
+  assertStringIncludes(
+    s,
+    "    pull)\n      compose pull >&2\n      pulled_images\n      ;;",
+  );
+  assertStringIncludes(s, "    up) compose up -d ;;");
+  const fn = s.indexOf("pulled_images() {");
+  assert(fn > 0);
+  // The ref docker printed is checked before it is used as an argument.
+  assert(
+    s.indexOf('valid_ref "$cref" || die', fn) <
+      s.indexOf("docker image inspect --format '{{.Id}}' \"$cref\"", fn),
+  );
+  assertStringIncludes(s, 'printf \'@@PULLED|%s|%s\\n\' "$cref" "$img"');
+});
+
+Deno.test("dockerHelperScript: the script parses in bash", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const f = `${dir}/helper.sh`;
+    await Deno.writeTextFile(f, dockerHelperScript(MANAGED_HEADER));
+    const r = await new Deno.Command("/bin/bash", { args: ["-n", f] }).output();
+    assertEquals(r.code, 0, new TextDecoder().decode(r.stderr));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
