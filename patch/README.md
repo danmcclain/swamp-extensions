@@ -527,6 +527,11 @@ and dnf only.
   changed. An unhealthy update still rolls back the image, not the snapshot. A
   machine with no snapshot guard is refused before any docker call, and a failed
   snapshot stops the update before `up`.
+- **Snapshots wait for a pending reboot.** `pruneSnapshots` deletes no snapshot
+  of a host that has a reboot pending. On a host that installs its own updates
+  (`osUpdatePolicy: auto`) and waits for you to run `reboot`, each new image
+  adds one snapshot until the reboot. Reboot such hosts on a schedule, or keep
+  the snapshot off there.
 - **Re-run `provisionAccess` on docker hosts** before you turn the snapshot on.
   A helper installed before this release has no `pull`: the run then stops with
   nothing changed and says so. `auditAccess` reports `managed-file-drift` for
