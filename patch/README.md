@@ -22,6 +22,7 @@ containers) through a single `@swamp/ssh` model.
   - [Accepted risks](#accepted-risks)
   - [Auditing access](#auditing-access)
   - [Recommended setup](#recommended-setup)
+  - [Upgrading from 2026.12.28.1](#upgrading-from-202612281)
   - [Upgrading from 2026.12.20.1](#upgrading-from-202612201)
   - [Upgrading from 2026.11.14.1](#upgrading-from-202611141)
   - [Upgrading from 2026.11.11.2](#upgrading-from-202611112)
@@ -512,6 +513,25 @@ are refused for docker). Private registry images show `updateAvailable: null`
 (the producer has no registry credentials). `osUpdatePolicy: auto` supports apt
 and dnf only.
 
+### Upgrading from 2026.12.28.1
+
+- **No migration.** `docker.snapshot` is a new optional machine field (default
+  `false`), and `safeUpdate` takes a new optional `snapshot` argument that
+  overrides it for one run. A fleet without them runs as before: `safeUpdate`
+  takes no snapshot, and the helper's `update` runs the pull and `up -d`
+  together.
+- **With the snapshot on,** `safeUpdate` runs the helper's new `pull`, and only
+  when the pull brings a new image, snapshots the machine through its `vm`, `ct`
+  or `snapshotter` guard, then runs `up`. The snapshot holds the app's data as
+  the old image left it, so `rollback` can restore data that a new version
+  changed. An unhealthy update still rolls back the image, not the snapshot. A
+  machine with no snapshot guard is refused before any docker call, and a failed
+  snapshot stops the update before `up`.
+- **Re-run `provisionAccess` on docker hosts** before you turn the snapshot on.
+  A helper installed before this release has no `pull`: the run then stops with
+  nothing changed and says so. `auditAccess` reports `managed-file-drift` for
+  the helper until you re-provision.
+
 ### Upgrading from 2026.12.20.1
 
 - **No migration.** `installUpdater` is a new optional field (default `false`)
@@ -778,6 +798,7 @@ declares its nature:
     service: my-app           # optional; omit to target the whole compose project
     healthUrl: https://…      # probed after a docker update
     healthExpectStatus: 200
+    snapshot: false           # opt in: snapshot (vm, ct or snapshotter) before a new image replaces the container
 
   # --- optional health checks (below) ---
   health:
@@ -1328,7 +1349,7 @@ methods: {
 | `scan` | Fan out over the fleet: collect OS package status + docker image drift per machine, evaluate health, and refresh `source` app-update checks. Batched (one ssh call for all ssh hosts, one call per Proxmox node for its CTs, one health call per machine) and resilient: one unreachable host or node can't sink the run. See the [scan call budget](#the-scan-call-budget). |
 | `import` | Emit a suggested `machines:` block seeded from the `sshModel` host list and Proxmox guest discovery (VMs → `vm`, CTs → `ct` + commented `source`). Paste into `globalArguments` and decorate. |
 | `safeOsUpdate` | Snapshot-guarded OS update for one machine (see below). Refused unless the machine's `osUpdatePolicy` is `managed` and `os` is on. |
-| `safeUpdate` | Health-checked, rollback-capable **docker** update: record image ids → pull + `up -d` → wait for health (polls stop early to keep the calls the rollback needs) → roll back to the prior image on failure. Replaced images are retained for `retentionHours` (pruned by `pruneImages`). |
+| `safeUpdate` | Health-checked, rollback-capable **docker** update: record image ids → pull + `up -d` → wait for health (polls stop early to keep the calls the rollback needs) → roll back to the prior image on failure. Replaced images are retained for `retentionHours` (pruned by `pruneImages`). Opt-in `snapshot` (or the machine's `docker.snapshot`, default false): pull first, and only when the pull brings a new image, snapshot through the machine's `vm`, `ct` or `snapshotter` guard before `up -d`; the snapshot is retained for `rollback` and `pruneSnapshots`. |
 | `reboot` | Graceful reboot: `systemctl reboot` (ssh, through the exact `sudo -n systemd-run` entry so the call returns before the link drops) or `pct reboot` (a CT on the `pct` path). Refused on a `scan-only` machine, also with `force`. Guarded on `needsReboot` unless `force`; waits for return (`waitTimeoutSec`, default 300 s: a scan every 10 s, at most 15 scans, so a longer wait scans less often); runs health as **detection** (with the `healthGraceSec` grace window, default 120 s). |
 | `rollback` | Deliberately revert a machine to its newest retained pre-update snapshot, or a named one, through the snapshotter that took it (VM or CT snapshot rollback through the node model / `pct rollback` on the `unsafe.pctExec` path / your `snapshotter`'s `rollback`). The recovery for a reboot/update that left a host unhealthy. Then runs health, with the `healthGraceSec` grace window (default 120 s). |
 | `pruneSnapshots` | Delete retained pre-update snapshots past their retention window that are health-confirmed, reboot-confirmed (when a reboot was needed), and pass a fresh check: the host answers a scan (over ssh, or over `pct` on its node for a CT on the `pct` path) and has no reboot pending. A snapshot of a host that is no longer in the fleet is kept. `dryRun` to preview. Each snapshot is deleted by the snapshotter that took it: VM or CT → node-model delete (`pct delsnapshot` on the `pct` path); your `snapshotter` → `deleteSnapshot`. |

@@ -17,6 +17,7 @@
 #       command with "compose ps -q"      prints FAKE_SWAMP_PS
 #       command with "Config.Image"       prints FAKE_SWAMP_INSPECT_1, then _2
 #       command with "dpkg-query"         prints FAKE_SWAMP_PKGS_1, then _2
+#       helper pull, or a command with "@@PULLED"  prints FAKE_SWAMP_PULLED, exit FAKE_SWAMP_PULL_RC (0)
 #   model method run M listVmSnapshots ...  prints FAKE_SWAMP_VMSNAPS, exit FAKE_SWAMP_VMSNAPS_RC (0)
 #   model method run M listGuests ...       prints FAKE_SWAMP_GUESTS, exit FAKE_SWAMP_GUESTS_RC (0)
 #   model method run M listSnapshots ...    (a pluggable snapshotter model) prints
@@ -133,6 +134,12 @@ if [ "$1" = "model" ] && [ "$2" = "method" ] && [ "$3" = "run" ]; then
         case "$a" in command=*) cmd="$a" ;; esac
       done
       case "$cmd" in
+        # A pull alone (the helper's pull, or a root login's direct pull): FAKE_SWAMP_PULLED holds
+        # the @@PULLED lines; exit FAKE_SWAMP_PULL_RC (0).
+        *"swamp-patch-docker'"*"'pull'"* | *"@@PULLED"*)
+          printf '%s\n' "${FAKE_SWAMP_PULLED-}"
+          exit "${FAKE_SWAMP_PULL_RC:-0}"
+          ;;
         # The docker helper (sudo -n swamp-patch-docker <sub> <project>): inspect gives the rows.
         *"swamp-patch-docker'"*"'inspect'"*) seq_out INSPECT ;;
         # ps: the container ids, or the exec output (with its rc sentinel) when no ids are set.

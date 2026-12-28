@@ -12298,3 +12298,300 @@ Deno.test("accessDetail: the stdout tail, then stderr when the script wrote ther
   assertEquals(fleet.accessDetail({ stdout: "ok\n" }), "ok\n");
   assertEquals(fleet.accessDetail({ stdout: "ok\n", stderr: " \n" }), "ok\n");
 });
+
+// ---------------------------------------------------------------------------
+// safeUpdate: the opt-in snapshot (docker.snapshot / the snapshot argument)
+// ---------------------------------------------------------------------------
+
+/** dock1 as a Proxmox VM, so the built-in proxmox-vm snapshotter guards it. */
+function guardedDockerMachine(url: string, snapshot?: boolean) {
+  return {
+    host: "dock1",
+    vm: { proxmoxNode: "pve", vmid: 100 },
+    docker: {
+      composePath: "/srv/app",
+      service: "web",
+      healthUrl: url,
+      ...(snapshot === undefined ? {} : { snapshot }),
+    },
+  };
+}
+
+/** The env of a helper run where the pull gets `pulledId` for nginx:1 (running OLD_ID). */
+function snapshotEnv(pulledId: string, afterId: string): Env {
+  return {
+    ...loginEnv("swamp-patch"),
+    FAKE_SWAMP_INSPECT_1: execOut(
+      `abc123def456|nginx:1|${OLD_ID}|running|none\n`,
+    ),
+    FAKE_SWAMP_INSPECT_2: execOut(
+      `abc123def456|nginx:1|${afterId}|running|none\n`,
+    ),
+    FAKE_SWAMP_PULLED: execOut(
+      `Pulling web ...\n@@PULLED|nginx:1|${pulledId}\n`,
+    ),
+    FAKE_SWAMP_EXEC: execOut(""),
+  };
+}
+
+Deno.test("parsePulledImages: reads the @@PULLED lines and skips compose's progress", () => {
+  const m = fleet.parsePulledImages(
+    `web Pulling\n@@PULLED|nginx:1|${NEW_ID}\n @@PULLED|redis:7|\nnoise|x|y\n`,
+  );
+  assertEquals([...m.entries()], [["nginx:1", NEW_ID], ["redis:7", ""]]);
+});
+
+Deno.test("safeUpdate: the snapshot is off by default — one helper update, no pull, no snapshot", async () => {
+  const server = startServer(() => 200);
+  try {
+    await withCallLog(snapshotEnv(NEW_ID, NEW_ID), async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        machines: [guardedDockerMachine(server.url)],
+      });
+      await model.methods.safeUpdate.execute(
+        model.methods.safeUpdate.arguments.parse({ host: "dock1" }),
+        t.ctx,
+      );
+      const lines = await calls();
+      assertEquals(t.one("update").outcome, "updated");
+      assert(lines.some((l) => l.includes(`${HELPER} 'update' 'app'`)));
+      assert(!lines.some((l) => l.includes(`${HELPER} 'pull' 'app'`)));
+      assert(!lines.some((l) => l.includes(" snapshotVm ")));
+      assertEquals(t.written("snapshot"), []);
+      assertEquals(t.one("run").snapshot, null);
+    });
+  } finally {
+    await server.stop();
+  }
+});
+
+Deno.test("safeUpdate: with docker.snapshot, a new image is snapshotted after the pull and before up, and the snapshot is retained", async () => {
+  const server = startServer(() => 200);
+  try {
+    await withCallLog(snapshotEnv(NEW_ID, NEW_ID), async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        machines: [guardedDockerMachine(server.url, true)],
+      });
+      await model.methods.safeUpdate.execute(
+        model.methods.safeUpdate.arguments.parse({
+          host: "dock1",
+          retentionHours: 24,
+        }),
+        t.ctx,
+      );
+      const lines = await calls();
+      const pull = lines.findIndex((l) => l.includes(`${HELPER} 'pull' 'app'`));
+      const snap = lines.findIndex((l) => l.includes("pve snapshotVm "));
+      const up = lines.findIndex((l) => l.includes(`${HELPER} 'up' 'app'`));
+      assert(
+        pull >= 0 && snap > pull && up > snap,
+        "pull, then snapshot, then up",
+      );
+      assert(!lines.some((l) => l.includes(`${HELPER} 'update' 'app'`)));
+      assertStringIncludes(lines[snap], "name=preupdate-");
+      const update = t.one("update");
+      assertEquals(update.outcome, "updated");
+      const rec = t.one("snapshot");
+      assertEquals(rec.host, "dock1");
+      assertEquals(rec.reason, "safeUpdate");
+      assertEquals(rec.healthConfirmed, true);
+      assertEquals(rec.rebootRequired, false);
+      assertEquals(rec.status, "active");
+      assertEquals(update.snapshot, rec.name);
+      assertEquals(t.one("run").snapshot, rec.name);
+      assertEquals(
+        new Date(String(rec.retainUntil)).getTime() -
+          new Date(String(rec.createdAt)).getTime(),
+        24 * 3600 * 1000,
+      );
+    });
+  } finally {
+    await server.stop();
+  }
+});
+
+Deno.test("safeUpdate: with the snapshot on, no new image takes no snapshot", async () => {
+  const server = startServer(() => 200);
+  try {
+    await withCallLog(snapshotEnv(OLD_ID, OLD_ID), async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        machines: [guardedDockerMachine(server.url, true)],
+      });
+      await model.methods.safeUpdate.execute(
+        model.methods.safeUpdate.arguments.parse({ host: "dock1" }),
+        t.ctx,
+      );
+      const lines = await calls();
+      assert(lines.some((l) => l.includes(`${HELPER} 'pull' 'app'`)));
+      assert(!lines.some((l) => l.includes(" snapshotVm ")));
+      assertEquals(t.one("update").outcome, "no-change");
+      assertEquals(t.one("update").snapshot, null);
+      assertEquals(t.written("snapshot"), []);
+      assertStringIncludes(
+        String(t.one("update").logs),
+        "no new image — no snapshot",
+      );
+    });
+  } finally {
+    await server.stop();
+  }
+});
+
+Deno.test("safeUpdate: the snapshot argument overrides docker.snapshot both ways", async () => {
+  const server = startServer(() => 200);
+  try {
+    await withCallLog(snapshotEnv(NEW_ID, NEW_ID), async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        machines: [guardedDockerMachine(server.url, true)],
+      });
+      await model.methods.safeUpdate.execute(
+        model.methods.safeUpdate.arguments.parse({
+          host: "dock1",
+          snapshot: false,
+        }),
+        t.ctx,
+      );
+      const lines = await calls();
+      assert(lines.some((l) => l.includes(`${HELPER} 'update' 'app'`)));
+      assert(!lines.some((l) => l.includes(" snapshotVm ")));
+    });
+    await withCallLog(snapshotEnv(NEW_ID, NEW_ID), async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        machines: [guardedDockerMachine(server.url)],
+      });
+      await model.methods.safeUpdate.execute(
+        model.methods.safeUpdate.arguments.parse({
+          host: "dock1",
+          snapshot: true,
+        }),
+        t.ctx,
+      );
+      const lines = await calls();
+      assert(lines.some((l) => l.includes("pve snapshotVm ")));
+      assertEquals(t.one("snapshot").reason, "safeUpdate");
+    });
+  } finally {
+    await server.stop();
+  }
+});
+
+Deno.test("safeUpdate: the snapshot on a machine with no snapshot guard is refused before any docker call", async () => {
+  await withCallLog(snapshotEnv(NEW_ID, NEW_ID), async (calls) => {
+    const t = mkCtx({
+      sshModel: "ssh",
+      machines: [{
+        host: "dock1",
+        docker: { composePath: "/srv/app", service: "web", snapshot: true },
+      }],
+    });
+    await assertRejects(
+      () =>
+        model.methods.safeUpdate.execute(
+          model.methods.safeUpdate.arguments.parse({ host: "dock1" }),
+          t.ctx,
+        ),
+      Error,
+      "no snapshot guard",
+    );
+    assert(!(await calls()).some((l) => l.includes("swamp-patch-docker")));
+  });
+});
+
+Deno.test("safeUpdate: a failed snapshot aborts the update before up", async () => {
+  await withCallLog({
+    ...snapshotEnv(NEW_ID, NEW_ID),
+    FAKE_SWAMP_METHOD_RC: "1",
+  }, async (calls) => {
+    const t = mkCtx({
+      sshModel: "ssh",
+      machines: [guardedDockerMachine("http://127.0.0.1:9/", true)],
+    });
+    await assertRejects(
+      () =>
+        model.methods.safeUpdate.execute(
+          model.methods.safeUpdate.arguments.parse({ host: "dock1" }),
+          t.ctx,
+        ),
+      Error,
+      "snapshot failed on pve for vmid 100",
+    );
+    const lines = await calls();
+    assert(lines.some((l) => l.includes(`${HELPER} 'pull' 'app'`)));
+    assert(!lines.some((l) => l.includes(`${HELPER} 'up' 'app'`)));
+    assertEquals(t.written("snapshot"), []);
+  });
+});
+
+Deno.test("safeUpdate: an old helper with no pull says to run provisionAccess, and changes nothing", async () => {
+  const server = startServer(() => 200);
+  try {
+    await withCallLog({
+      ...snapshotEnv(NEW_ID, NEW_ID),
+      FAKE_SWAMP_PULLED: execOut(
+        "usage: swamp-patch-docker ps|inspect|update <project>",
+        2,
+      ),
+    }, async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        machines: [guardedDockerMachine(server.url, true)],
+      });
+      await model.methods.safeUpdate.execute(
+        model.methods.safeUpdate.arguments.parse({ host: "dock1" }),
+        t.ctx,
+      );
+      const lines = await calls();
+      assert(!lines.some((l) => l.includes(" snapshotVm ")));
+      assert(!lines.some((l) => l.includes(`${HELPER} 'up' 'app'`)));
+      const update = t.one("update");
+      assertEquals(update.outcome, "unhealthy");
+      assertStringIncludes(String(update.logs), "run provisionAccess");
+      assertEquals(t.written("snapshot"), []);
+    });
+  } finally {
+    await server.stop();
+  }
+});
+
+Deno.test("safeUpdate: a root login with the snapshot pulls, snapshots and ups with direct docker commands", async () => {
+  const server = startServer(() => 200);
+  try {
+    await withCallLog({
+      ...snapshotEnv(NEW_ID, NEW_ID),
+      ...loginEnv("root"),
+      FAKE_SWAMP_PS: execOut("abc123\n"),
+      FAKE_SWAMP_INSPECT_1: execOut(`nginx:1|${OLD_ID}|running|none\n`),
+      FAKE_SWAMP_INSPECT_2: execOut(`nginx:1|${NEW_ID}|running|none\n`),
+    }, async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        machines: [guardedDockerMachine(server.url, true)],
+      });
+      await model.methods.safeUpdate.execute(
+        model.methods.safeUpdate.arguments.parse({ host: "dock1" }),
+        t.ctx,
+      );
+      const lines = await calls();
+      const pull = lines.findIndex((l) =>
+        l.includes("docker compose pull web") && l.includes("@@PULLED")
+      );
+      const snap = lines.findIndex((l) => l.includes("pve snapshotVm "));
+      const up = lines.findIndex((l) =>
+        l.includes("docker compose up -d web") && !l.includes("pull")
+      );
+      assert(
+        pull >= 0 && snap > pull && up > snap,
+        "pull, then snapshot, then up",
+      );
+      assert(!lines.some((l) => l.includes("swamp-patch-docker")));
+      assertEquals(t.one("snapshot").reason, "safeUpdate");
+    });
+  } finally {
+    await server.stop();
+  }
+});

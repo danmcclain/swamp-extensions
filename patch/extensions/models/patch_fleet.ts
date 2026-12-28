@@ -480,6 +480,9 @@ const DockerCfg = z.object({
     "URL probed from the swamp host after update",
   ),
   healthExpectStatus: z.number().int().default(200),
+  snapshot: z.boolean().optional().describe(
+    "Opt in: safeUpdate snapshots the machine (its vm, ct or snapshotter guard) after the pull and before `up -d`, only when the pull brought a new image. Default false. safeUpdate's `snapshot` argument overrides it for one run.",
+  ),
 }).describe("Presence marks this machine as a docker host to inspect/update");
 
 /** A Proxmox node name, as @dmc/proxmox accepts it. */
@@ -951,6 +954,9 @@ const UpdateResult = z.object({
   imageChanged: z.boolean(),
   healthyAfter: z.boolean(),
   rolledBack: z.boolean(),
+  snapshot: z.string().nullable().optional().describe(
+    "The pre-update snapshot this run took (opt-in snapshot), or null",
+  ),
   containers: z.array(
     z.object({
       ref: z.string(),
@@ -4035,6 +4041,20 @@ export function helperLine(sub: HelperSub, ...args: string[]): string {
 }
 
 /**
+ * The images that each ref names after a pull, from the `@@PULLED|ref|imageId` lines of the
+ * helper's `pull` (or the direct commands of a root login). Other lines (compose's progress) are
+ * skipped. An empty imageId means the ref has no local image.
+ */
+export function parsePulledImages(out: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of out.split("\n")) {
+    const m = line.trim().match(/^@@PULLED\|([^|]+)\|(sha256:[0-9a-f]{64})?$/);
+    if (m) map.set(m[1], m[2] ?? "");
+  }
+  return map;
+}
+
+/**
  * The helper's project for a machine: its compose directory's name. Throws when the machine has
  * no composePath, because the helper can only run a project it lists.
  */
@@ -4984,6 +5004,15 @@ export const model = {
         "now ends with the script's stderr tail.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
+    {
+      toVersion: "2026.12.28.2",
+      description:
+        "Additive change, no migration needed: `docker.snapshot` (default false) and " +
+        "safeUpdate's `snapshot` argument opt in to a snapshot before a new image replaces " +
+        "a container. The swamp-patch-docker helper gains `pull` and `up`: re-run " +
+        "provisionAccess on docker hosts before you turn the snapshot on.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
   ],
   globalArguments: GlobalArgs,
   resources: {
@@ -5695,8 +5724,11 @@ export const model = {
         rollbackOnFailure: z.boolean().default(true),
         retentionHours: z.number().int().default(DEFAULT_RETENTION_HOURS)
           .describe(
-            "How long the previous image is kept as a rollback point before pruneImages may delete it (default 7 days). Old images are never pruned inline.",
+            "How long the previous image, and the snapshot when one is taken, are kept as rollback points before pruneImages / pruneSnapshots may delete them (default 7 days). Neither is pruned inline.",
           ),
+        snapshot: z.boolean().optional().describe(
+          "Snapshot the machine before a new image replaces a container: pull, and only when the pull brought a new image, snapshot through the machine's vm, ct or snapshotter guard, then `up -d`. The snapshot is retained like safeOsUpdate's, for `rollback` and pruneSnapshots; an unhealthy update still rolls back the image, not the snapshot. Default: the machine's docker.snapshot, else false.",
+        ),
         ...BUSY_ARGS,
       }),
       execute: guardedExecute("safeUpdate", async (
@@ -5707,6 +5739,7 @@ export const model = {
           pollIntervalSec: number;
           rollbackOnFailure: boolean;
           retentionHours: number;
+          snapshot?: boolean;
         } & BusyArgs,
         context: Ctx,
       ) => {
@@ -5737,6 +5770,46 @@ export const model = {
             })`,
           );
         }
+        // The opt-in snapshot guard, resolved before any docker call: a machine with no guard,
+        // or whose snapshotter model fails its privileges, is refused with nothing changed.
+        const wantSnapshot = args.snapshot ?? dcfg.snapshot ?? false;
+        let snapper: Snapshotter | null = null;
+        if (wantSnapshot) {
+          if (usesPctSnapshots(machine)) {
+            const refusal = pctSnapshotRefusal(machine);
+            if (refusal) {
+              throw new Error(`safeUpdate of ${args.host} refused: ${refusal}`);
+            }
+          }
+          const ct = usesPctSnapshots(machine)
+            ? await ctLocation(machine, swamp)
+            : undefined;
+          const snapRef = snapshotterRefFor(machine, ct);
+          if (!snapRef) {
+            throw new Error(
+              `safeUpdate of ${args.host} refused: snapshot is on, but the machine has no snapshot guard (a vm, ct or snapshotter decoration)`,
+            );
+          }
+          if (snapRef.kind === "model") {
+            const plugins = privilegesForRoles(
+              await pluginPrivilegesFor(machine, swamp),
+              ["snapshotter"],
+            );
+            if (plugins.errors.length > 0) {
+              throw new Error(
+                `safeUpdate of ${args.host} refused: plug-in privileges: ${
+                  plugins.errors.join("; ")
+                }`,
+              );
+            }
+          }
+          snapper = snapshotterFor(snapRef, {
+            sshModel,
+            swamp,
+            host: args.host,
+            logger: context.logger,
+          });
+        }
         const svc = args.service ?? dcfg.service ?? null;
         const svcArg = svc ? ` ${svc}` : "";
         const cd = dcfg.composePath ? `cd ${dcfg.composePath} && ` : "";
@@ -5755,6 +5828,11 @@ export const model = {
         const ex = (cmd: string, t = 60) =>
           nodeExec(sshModel, args.host, cmd, t, swamp);
         const runTs = new Date().toISOString();
+        // The snapshot this run took (opt-in), set by pullSnapshotUp below.
+        const taken: { name: string | null; createdAt: string | null } = {
+          name: null,
+          createdAt: null,
+        };
         // Append-only audit record for this docker run, including which container
         // images changed (from → to). Full detail also lives in `update-<host>`.
         const writeRun = (
@@ -5773,7 +5851,7 @@ export const model = {
             packagesChanged: null,
             images,
             imagesChanged: images ? images.length : null,
-            snapshot: null,
+            snapshot: taken.name,
             rolledBack,
             needsReboot: null,
             timestamp: runTs,
@@ -5916,9 +5994,98 @@ export const model = {
           }`,
         );
 
-        const up = await pullUp();
+        // With the snapshot guard: pull alone, snapshot only when the pull brought a new image,
+        // then up -d. The snapshot thus holds the app's data as the old image left it.
+        const pullSnapshotUp = async (guard: Snapshotter) => {
+          const pulled = project !== null
+            ? await ex(helperLine("pull", project), 300)
+            : await ex(
+              `${cd}docker compose pull${svcArg} >&2 && ` +
+                [
+                  ...[...before.keys()].map((ref) =>
+                    `printf '@@PULLED|%s|%s\\n' ${
+                      shQuote(ref)
+                    } "$(docker image inspect --format '{{.Id}}' ${
+                      shQuote(ref)
+                    } 2>/dev/null)"`
+                  ),
+                  "true",
+                ].join(" && "),
+              300,
+            );
+          if (pulled.rc !== 0) {
+            if (
+              project !== null && /usage: swamp-patch-docker/.test(pulled.out)
+            ) {
+              log(
+                "the host's swamp-patch-docker has no pull subcommand — run provisionAccess for this host to install the current helper",
+              );
+            }
+            return pulled;
+          }
+          const now = parsePulledImages(pulled.out);
+          const fresh = [...before.entries()].filter(([ref, img]) => {
+            const id = now.get(ref);
+            return id !== undefined && id !== "" && id !== img;
+          }).map(([ref]) => ref);
+          if (fresh.length > 0) {
+            const createdAt = new Date().toISOString();
+            const name = `preupdate-${createdAt.replace(/[:.]/g, "-")}`;
+            log(
+              `new image for ${
+                fresh.join(", ")
+              } — snapshot ${name} (${guard.where})`,
+            );
+            if (!(await guard.snapshot(name))) {
+              throw new Error(snapshotFailedMessage(guard.ref, args.host));
+            }
+            taken.name = name;
+            taken.createdAt = createdAt;
+          } else {
+            log("no new image — no snapshot");
+          }
+          return project !== null
+            ? await ex(helperLine("up", project), 300)
+            : await ex(`${cd}docker compose up -d${svcArg}`, 300);
+        };
+        // Tracks a snapshot this run took, for retention, pruneSnapshots and rollback. Written on
+        // every path after the snapshot, so a snapshot is never left untracked.
+        const retainSnapshot = async (healthConfirmed: boolean) => {
+          if (!snapper || taken.name === null || taken.createdAt === null) {
+            return [];
+          }
+          const retainUntil = new Date(
+            new Date(taken.createdAt).getTime() +
+              args.retentionHours * 3600 * 1000,
+          ).toISOString();
+          const h = await context.writeResource(
+            "snapshot",
+            `snap-${args.host}-${taken.createdAt.replace(/[:.]/g, "-")}`,
+            {
+              host: args.host,
+              ...snapshotRecordLocation(snapper.ref),
+              name: taken.name,
+              reason: "safeUpdate",
+              createdAt: taken.createdAt,
+              retainUntil,
+              healthConfirmed,
+              rebootRequired: false,
+              rebootConfirmed: false,
+              status: "active",
+              prunedAt: null,
+            },
+          );
+          log(`snapshot ${taken.name} retained until ${retainUntil}`);
+          return [h];
+        };
+
+        const up = snapper ? await pullSnapshotUp(snapper) : await pullUp();
         if (up.rc !== 0) {
-          log(`pull/up failed (rc ${up.rc}) — nothing changed`);
+          log(
+            taken.name
+              ? `pull/up failed (rc ${up.rc}) after snapshot ${taken.name}`
+              : `pull/up failed (rc ${up.rc}) — nothing changed`,
+          );
           const handle = await context.writeResource(
             "update",
             `update-${args.host}`,
@@ -5934,6 +6101,7 @@ export const model = {
                 beforeImage: img,
                 afterImage: img,
               })),
+              snapshot: taken.name,
               logs: logs.join("\n"),
               timestamp: new Date().toISOString(),
             },
@@ -5942,7 +6110,13 @@ export const model = {
             "Docker update of {host} finished: outcome={outcome}",
             { host: args.host, outcome: "unhealthy" },
           );
-          return { dataHandles: [handle, await writeRun("unhealthy", false)] };
+          return {
+            dataHandles: [
+              handle,
+              await writeRun("unhealthy", false),
+              ...(await retainSnapshot(false)),
+            ],
+          };
         }
 
         const after = snapshotOf(await containers());
@@ -6025,6 +6199,7 @@ export const model = {
               beforeImage: img,
               afterImage: after.get(ref) ?? img,
             })),
+            snapshot: taken.name,
             logs: logs.join("\n"),
             timestamp: new Date().toISOString(),
           },
@@ -6036,6 +6211,7 @@ export const model = {
         const dataHandles = [
           handle,
           await writeRun(outcome, rolledBack, imageChanges),
+          ...(await retainSnapshot(healthyAfter)),
         ];
         // On a healthy update, retain each replaced image as a rollback point on
         // the same retention timeline as snapshots; pruneImages retires them later.
