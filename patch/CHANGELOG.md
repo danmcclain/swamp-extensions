@@ -9,6 +9,16 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.28.2 (2026-12-28)
+
+- Opt-in snapshot for docker updates: with `docker.snapshot: true` on a machine
+  (or `snapshot: true` on the run), `safeUpdate` pulls first and, only when the
+  pull brings a new image, snapshots the machine through its `vm`, `ct` or
+  `snapshotter` guard before `up -d`. The snapshot is retained like the one of
+  `safeOsUpdate`, for `rollback` and `pruneSnapshots`. Off by default
+- The `swamp-patch-docker` helper gains `pull` and `up` (re-run
+  `provisionAccess` on docker hosts before you turn the snapshot on)
+
 ## 2026.12.28.1 (2026-12-28)
 
 - `installUpdater` lets `provisionAccess` install the auto updater: with `true`
