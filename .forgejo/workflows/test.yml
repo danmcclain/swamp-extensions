@@ -1,5 +1,5 @@
-# Checks every pull request and every push to main: runs each extension's
-# Deno tests. It runs on the runner pool (runs-on: bootc, a host runner on a
+# Checks every pull request and every push to main: runs the Deno tests of each
+# extension and of the release scripts. It runs on the runner pool (runs-on: bootc, a host runner on a
 # one-job VM) and needs no secret. main's branch protection requires
 # "test / test (pull_request)", so keep the workflow and job names.
 name: test
@@ -42,4 +42,12 @@ jobs:
 
       - name: unifi-networks
         working-directory: unifi-networks
+        run: deno test -A
+
+      - name: release scripts
+        working-directory: scripts/release
+        run: deno test -A
+
+      - name: release review model
+        working-directory: extensions
         run: deno test -A

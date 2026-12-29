@@ -86,32 +86,76 @@ swamp extension source add /path/to/swamp-extensions/*
 
 ## Publishing
 
-Each extension carries its own `manifest.yaml` and `CHANGELOG.md`. A release
-goes like this:
+Merging a pull request that raises the `version` in an extension's
+`manifest.yaml` publishes that version and tags the commit
+`<extension>/<version>`. **The merge is the approval**: a published version
+number cannot be used again, so do live tests before it.
 
-1. In the release PR, bump `version` in `manifest.yaml` and add an entry above
-   the newest release in `CHANGELOG.md`: `## <version> (<publish date, UTC>)`,
-   then the notes. The notes are what the registry shows, so the PR review
-   covers them.
-2. After the merge, publish the merged commit from the extension's directory.
-   Run the dry run first; the adversarial-review report must match the content
-   hash that it prints. The release notes come from the changelog entry:
+### In the pull request
 
-   ```bash
-   cd forgejo
-   swamp extension push manifest.yaml --dry-run --json
-   v=$(sed -n 's/^version: "\(.*\)"/\1/p' manifest.yaml)
-   notes=$(awk -v v="$v" 'index($0, "## " v " ") == 1 {f = 1; next} /^## / && f {exit} f' CHANGELOG.md)
-   swamp extension push manifest.yaml --json --visibility public --channel stable --release-notes "$notes"
-   ```
-
-3. Tag the published commit `<extension>/<version>` with a signed, annotated
-   tag, and push the tag:
+1. Raise `version` in `manifest.yaml`. Every change to `extensions/`,
+   `manifest.yaml` or `deno.json` needs a new version, so main always holds what
+   is published. Tests, the README and the changelog alone need none.
+2. Add the first entry in `CHANGELOG.md`: `## <version> (YYYY-MM-DD)`, then the
+   notes. They become the release notes in the registry.
+3. Commit, then review the commit and push the result. Run it on the laptop, in
+   the root of this repository:
 
    ```bash
-   git tag -s -m "@dmc/forgejo $v" "forgejo/$v"
-   git push origin "forgejo/$v"
+   swamp workflow run review-release --input extension=forgejo
+   git push origin reviews
    ```
 
-Tag only a version that is published. A merged version that is not published
-stays under `## Unreleased` in its changelog.
+The workflow uses your own `swamp` and `claude` logins, and has three steps:
+
+- `prepare` checks the release rules and does swamp's dry run.
+- `review` starts a separate `claude` process with read access only. It reviews
+  the change since the last published version against swamp's review topics.
+- `record` adds the result to the local branch `reviews`. A critical or high
+  finding fails here; a medium one only shows in the pull request.
+
+**A stopped review stays stopped until the code changes.** The workflow refuses
+to review the same code again, because a second reviewer can miss what the first
+one found. After a change, the next reviewer gets the open findings and checks
+each one. When a finding is right but does not matter for this release, dmc can
+accept it with a reason, which shows in the pull request with the findings:
+
+```bash
+swamp model @dmc/release-review method run accept release-review-forgejo --input extension=forgejo --input reason="..."
+```
+
+An agent never runs `accept` without dmc's own words for the reason. Push
+`reviews` after a stop too: then the pull request shows why it waits.
+
+`claude` can log in with a token that only your interactive shell sets
+(`CLAUDE_CODE_OAUTH_TOKEN`). Without that variable the `review` step fails.
+
+In the checkout where you ran it, swamp keeps the last 50 reviews of an
+extension, passed or not, with their findings, time and cost:
+
+```bash
+swamp data query 'modelName == "release-review-forgejo" && name == "review"' --select content
+```
+
+The branch `reviews` never merges into main and is not mirrored to GitHub. A
+record belongs to a hash of the extension's folder: a rebase keeps it, a change
+to any file but the changelog needs a new review.
+
+`release-check` then checks the version, the changelog, the tag, the registry
+and the review, and writes one comment with the review and the release notes. If
+you pushed the review after the pull request, start the job again.
+
+### After the merge
+
+`publish` runs the tests, then swamp's dry run. It publishes only when the
+package hash is the reviewed one and there is no warning that the review did not
+have. If it fails, start it again, or start it by hand with the extension's
+folder name: it does only what is missing.
+
+It needs two repository secrets, `SWAMP_API_KEY` and `SWAMP_SIGNIN_TOKEN`, from
+a collective token with the scope `extensions:push` only.
+
+Forgejo gives secrets to a job on any branch of this repository, so look closely
+at a pull request that changes `.forgejo/` or `scripts/release/`. The review
+workflow (`workflows/`, `extensions/`) runs on your laptop with your logins:
+read a change to it before you run it.

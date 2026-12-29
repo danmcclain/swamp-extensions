@@ -1,0 +1,43 @@
+# Checks what a pull request would publish: version, changelog, tag and review
+# (README, "Publishing"), and reports it in one comment. The scripts and the
+# review prompt come from the base commit, and the head is only read through
+# git: none of its code runs here. It needs no secret.
+name: release-check
+
+on:
+  pull_request:
+
+concurrency:
+  group: release-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: bootc
+    timeout-minutes: 10
+    steps:
+      # All branches and tags: the check reads the head, the tags and the
+      # reviews branch.
+      - uses: https://code.forgejo.org/actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: https://github.com/denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.7.1
+
+      - name: Check
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          FORGEJO_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f scripts/release/check.ts ]; then
+            echo "::warning::the base commit has no release check yet; nothing checked"
+            exit 0
+          fi
+          deno run --allow-run=git --allow-net --allow-env \
+            scripts/release/check.ts --base "$BASE" --head "$HEAD" --comment "$NUMBER"

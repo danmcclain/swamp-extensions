@@ -1,0 +1,58 @@
+id: 47d21c7d-2305-46aa-b7aa-a6fbdd6adfa0
+name: review-release
+description: >-
+  Review one extension before its release, on the laptop. The result goes to the
+  local reviews branch; push that branch yourself. Code that a review stopped is
+  not reviewed again until it changes.
+tags: {}
+inputs:
+  properties:
+    extension:
+      type: string
+      description: The extension's folder, for example forgejo
+    base:
+      type: string
+      default: origin/main
+      description: The branch that the release merges into
+  required: ["extension"]
+jobs:
+  - name: review
+    description: Check, review and record one release
+    steps:
+      - name: prepare
+        description: Check the release rules and do swamp's dry run
+        task:
+          type: behavior
+          behaviorType: "@dmc/release-review"
+          behaviorName: release-review-${{ inputs.extension }}
+          methodName: prepare
+          inputs:
+            extension: ${{ inputs.extension }}
+            base: ${{ inputs.base }}
+      - name: review
+        description: Review the change with a separate read-only claude process
+        task:
+          type: behavior
+          behaviorType: "@dmc/release-review"
+          behaviorName: release-review-${{ inputs.extension }}
+          methodName: review
+          inputs:
+            extension: ${{ inputs.extension }}
+        dependsOn:
+          - step: prepare
+            condition:
+              type: succeeded
+      - name: record
+        description: Record the review; a critical or high finding fails here
+        task:
+          type: behavior
+          behaviorType: "@dmc/release-review"
+          behaviorName: release-review-${{ inputs.extension }}
+          methodName: record
+          inputs:
+            extension: ${{ inputs.extension }}
+        dependsOn:
+          - step: review
+            condition:
+              type: succeeded
+version: 1
