@@ -4925,7 +4925,7 @@ export function guardedExecute<
 /** @dmc/patch/fleet model. */
 export const model = {
   type: "@dmc/patch/fleet",
-  version: "2026.12.28.2",
+  version: "2026.12.29.1",
   upgrades: [
     {
       toVersion: "2026.10.01.1",
@@ -5023,6 +5023,16 @@ export const model = {
         "safeUpdate's `snapshot` argument opt in to a snapshot before a new image replaces " +
         "a container. The swamp-patch-docker helper gains `pull` and `up`: re-run " +
         "provisionAccess on docker hosts before you turn the snapshot on.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.29.1",
+      description:
+        "No migration needed: auditAccess gains expectRefused (negative enforcement: a " +
+        "login that must be refused from here passes on the refusal); accessAudit records " +
+        "gain expectRefused and keyLoginError (defaults [] and null). The dnf cache age also " +
+        "reads /var/cache/dnf/last_makecache, and the status report no longer lists access " +
+        "records as retired machines.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -9,6 +9,21 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.29.1 (2026-12-29)
+
+- Negative enforcement in `auditAccess`: `expectRefused` (`user`, `root`) names
+  the logins that must be refused from where the audit runs. A refusal at
+  authentication passes (`refused-as-expected`, info); a login that works is
+  `refusal-not-enforced` (high for the key, critical for root); any other
+  failure stays `probe-failed`. With `userProbeVia: root`, `user` also tries the
+  key, so the `from=` limit is tested while the user checks still run
+- The dnf cache age now also reads `/var/cache/dnf/last_makecache`. dnf keeps
+  the mirror's publish time on `repomd.xml`, so hosts with a working
+  `dnf-makecache.timer` showed a cache of days and a false `cache-stale`
+  warning in `auditAccess`
+- The status report no longer lists the access records (`access-plan-`,
+  `access-audit-`, `access-<action>-`) as retired machines
+
 ## 2026.12.28.2 (2026-12-28)
 
 - Opt-in snapshot for docker updates: with `docker.snapshot: true` on a machine
