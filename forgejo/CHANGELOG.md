@@ -9,9 +9,7 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
-## Unreleased
-
-On a branch as version 2026.12.22.2, not published yet:
+## 2026.12.22.2 (2026-12-29)
 
 New webhook scheme @dmc/forgejo-package for `swamp serve`: it checks the
 signature of a Forgejo package webhook (HMAC-SHA256 of the raw body) and starts
