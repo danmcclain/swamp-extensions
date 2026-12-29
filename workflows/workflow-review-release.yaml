@@ -3,8 +3,11 @@ name: review-release
 description: >-
   Review one extension before its release, on the laptop. The result goes to the
   local reviews branch; push that branch yourself. Code that a review stopped is
-  not reviewed again until it changes.
+  not reviewed again until it changes. The reviewer's claude login comes from
+  the 1Password vault infra (item "Claude token").
 tags: {}
+# The review step reads the reviewer's login token; no other vault is needed.
+vaults: [infra]
 inputs:
   properties:
     extension:
@@ -38,6 +41,7 @@ jobs:
           methodName: review
           inputs:
             extension: ${{ inputs.extension }}
+            claudeToken: ${{ vault.get("infra", "Claude token/credential") }}
         dependsOn:
           - step: prepare
             condition:

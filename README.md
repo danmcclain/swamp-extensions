@@ -127,8 +127,14 @@ swamp model @dmc/release-review method run accept release-review-forgejo --input
 An agent never runs `accept` without dmc's own words for the reason. Push
 `reviews` after a stop too: then the pull request shows why it waits.
 
-`claude` can log in with a token that only your interactive shell sets
-(`CLAUDE_CODE_OAUTH_TOKEN`). Without that variable the `review` step fails.
+The reviewer's `claude` login comes from the 1Password vault `infra` (item
+`Claude token`, made with `claude setup-token`). The workflow reads it, and
+only the `claude` process of the `review` step gets it, as
+`CLAUDE_CODE_OAUTH_TOKEN`. So the review works from any shell, an agent's too:
+1Password asks you to approve each swamp process that reads it. The vault needs
+`@swamp/1password`, which this repository's lockfile pulls in; run
+`swamp extension install` once in a new checkout. When the token expires, make
+a new one with `claude setup-token` and replace it in the item.
 
 In the checkout where you ran it, swamp keeps the last 50 reviews of an
 extension, passed or not, with their findings, time and cost:

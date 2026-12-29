@@ -18,7 +18,9 @@
  *
  * It runs on the laptop, with your own logins. claude's login is a token in
  * the environment, which `@swamp/agent-runner` does not pass on (2026.12.28.1):
- * that is why `review` starts claude itself.
+ * that is why `review` starts claude itself. The workflow reads that token from
+ * the 1Password vault `infra` and gives it to the claude process only, so the
+ * review does not depend on the shell that starts it.
  *
  * @module
  */
@@ -215,7 +217,20 @@ async function withTree<T>(
   }
 }
 
-async function ask(cwd: string, prompt: string, signal: AbortSignal) {
+/** The environment for the reviewer: its login token, when the workflow gives one.
+ *  Only this process gets it; without one, claude uses the login of the shell. */
+export function reviewerEnv(
+  token: string | undefined,
+): Record<string, string> | undefined {
+  return token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : undefined;
+}
+
+async function ask(
+  cwd: string,
+  prompt: string,
+  signal: AbortSignal,
+  token: string | undefined,
+) {
   const out = await run("claude", [
     "-p",
     "--model",
@@ -233,6 +248,7 @@ async function ask(cwd: string, prompt: string, signal: AbortSignal) {
     JSON.stringify(ANSWER),
   ], {
     cwd,
+    env: reviewerEnv(token),
     stdin: prompt,
     signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
   });
@@ -454,7 +470,10 @@ async function prepare(
   };
 }
 
-async function review({ extension }: { extension: string }, context: Ctx) {
+async function review(
+  { extension, claudeToken }: { extension: string; claudeToken?: string },
+  context: Ctx,
+) {
   useRepo(context.repoDir);
   const c = await context.readResource("candidate") as Candidate | null;
   if (c?.extension !== extension) {
@@ -490,6 +509,7 @@ async function review({ extension }: { extension: string }, context: Ctx) {
           JSON.stringify(c.earlier, null, 2)
         }\n</earlier-findings>\n\n<guide>\n${guide}\n</guide>\n`,
       context.signal,
+      claudeToken,
     );
   });
   const record: Review = {
@@ -627,7 +647,13 @@ export const model = {
     review: {
       description:
         "Review the prepared release with a separate read-only claude process",
-      arguments: z.object({ extension: extensionArg }),
+      arguments: z.object({
+        extension: extensionArg,
+        claudeToken: z.string().min(1).optional().meta({ sensitive: true })
+          .describe(
+            "The reviewer's login (from `claude setup-token`), for this process only. Without it, claude uses the login of the shell",
+          ),
+      }),
       execute: review,
     },
     record: {

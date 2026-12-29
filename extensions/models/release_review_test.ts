@@ -7,7 +7,7 @@ import {
   sourceHash,
   useRepo,
 } from "../../scripts/release/lib.ts";
-import { decide, model } from "./release_review.ts";
+import { decide, model, reviewerEnv } from "./release_review.ts";
 
 const pass = (id: string) => ({ id, verdict: "pass" as const, note: "" });
 const finding = (severity: Finding["severity"], dimension = "a"): Finding => ({
@@ -171,4 +171,14 @@ Deno.test("two reviews branches with new records are refused", async () => {
     await git("update-ref", "refs/remotes/origin/reviews", other);
     await assert.rejects(record([]), /bring them together/);
   });
+});
+
+Deno.test("the reviewer's token goes to its process only, and is sensitive", () => {
+  assert.deepEqual(reviewerEnv("tok"), { CLAUDE_CODE_OAUTH_TOKEN: "tok" });
+  // Without a token, claude keeps the shell's environment and login.
+  assert.equal(reviewerEnv(undefined), undefined);
+  assert.equal(reviewerEnv(""), undefined);
+  const args = model.methods.review.arguments;
+  assert.equal(args.shape.claudeToken.meta()?.sensitive, true);
+  assert.deepEqual(args.parse({ extension: "patch" }), { extension: "patch" });
 });
