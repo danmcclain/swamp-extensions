@@ -9,9 +9,7 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
-## Unreleased
-
-On a branch as version 2026.12.25.1, not published yet:
+## 2026.12.25.1 (2026-12-29)
 
 vm `delete` takes an optional `waitForClonesSeconds`. For a template with a
 linked clone, Proxmox refuses the delete before it removes anything; with this
