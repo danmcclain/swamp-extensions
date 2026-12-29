@@ -1,0 +1,18 @@
+{
+  "@swamp/1password": {
+    "version": "2026.11.26.1",
+    "pulledAt": "2026-12-29T21:51:41.486Z",
+    "files": [
+      ".swamp/pulled-extensions/@swamp/1password/dependency-audit.json",
+      ".swamp/pulled-extensions/@swamp/1password/files/LICENSE.txt",
+      ".swamp/pulled-extensions/@swamp/1password/files/README.md",
+      ".swamp/pulled-extensions/@swamp/1password/manifest.yaml",
+      ".swamp/pulled-extensions/@swamp/1password/vaults/_lib/tracing.ts",
+      ".swamp/pulled-extensions/@swamp/1password/vaults/onepassword.ts"
+    ],
+    "checksum": "b48593879c48f9b0ccc58d0da9c090da674bb26b90139d40fc8f84e1e5558926",
+    "filesChecksum": "13a823c2857f7920f9a5a91f8c5bc21c3ce7f489c8322442f6cdbdd62a1b4012",
+    "serverUrl": "https://swamp-club.com",
+    "publishedChannel": "stable"
+  }
+}

@@ -1,0 +1,6 @@
+id: 406fa11d-ae00-4e93-9917-6ca98a8aa8db
+name: infra
+type: '@swamp/1password'
+config:
+  op_vault: Infra
+createdAt: '2026-12-29T21:51:41.509Z'
