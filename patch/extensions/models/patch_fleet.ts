@@ -1970,29 +1970,48 @@ export const HOST_UPDATER_UNITS = [
   "apt-daily-upgrade.service",
 ] as const;
 
-/** Reads, without privilege, whether the host's own updater runs now. Prints one marker
- *  line: `@@UPDATER-BUSY:running` (a unit is active, activating, deactivating, reloading
- *  or refreshing: a oneshot updater is `activating` while it runs), `idle` (every unit
- *  is inactive or failed), or `unknown`. It is `unknown` when there is no systemctl,
- *  when systemctl fails (it cannot reach systemd), when it prints a state for not every
- *  unit, or a state that is not in these lists: idle needs a state read for each unit. */
-export const HOST_UPDATER_CHECK_CMD =
-  "u() { echo @@UPDATER-BUSY:unknown; exit 0; }; " +
-  "command -v systemctl >/dev/null 2>&1 || u; " +
-  `o=$(systemctl show -p ActiveState --value ${
-    HOST_UPDATER_UNITS.join(" ")
-  } 2>/dev/null) || u; ` +
-  // Word splitting drops the blank lines that systemctl prints between the units.
-  `set -- $o; [ $# -eq ${HOST_UPDATER_UNITS.length} ] || u; busy=0; ` +
-  "for x; do case $x in " +
-  "active|activating|deactivating|reloading|refreshing) busy=1 ;; " +
-  "inactive|failed) ;; *) u ;; esac; done; " +
-  '[ "$busy" = 1 ] && echo @@UPDATER-BUSY:running || echo @@UPDATER-BUSY:idle';
+/** Reads, without privilege, whether the host's own updater runs now, and when each
+ *  updater unit last started. Prints `@@UPDATER-BUSY:running` (a unit is active,
+ *  activating, deactivating, reloading or refreshing: a oneshot updater is `activating`
+ *  while it runs), `idle` (every unit is inactive or failed), or `unknown`. Before
+ *  `idle` or `running` it prints `@@UPDATER-RUNS:<n>,...`: each unit's
+ *  InactiveExitTimestampMonotonic, which changes each time the unit starts (0 when it
+ *  never started). It is `unknown` when there is no systemctl, when systemctl fails (it
+ *  cannot reach systemd), or when it does not give a known state and a start time for
+ *  each unit. */
+export const HOST_UPDATER_CHECK_CMD = (() => {
+  const units = HOST_UPDATER_UNITS.join(" ");
+  const n = HOST_UPDATER_UNITS.length;
+  return "u() { echo @@UPDATER-BUSY:unknown; exit 0; }; " +
+    "command -v systemctl >/dev/null 2>&1 || u; " +
+    `o=$(systemctl show -p ActiveState --value ${units} 2>/dev/null) || u; ` +
+    `r=$(systemctl show -p InactiveExitTimestampMonotonic --value ${units} 2>/dev/null) || u; ` +
+    // Word splitting drops the blank lines that systemctl prints between the units.
+    `set -- $r; [ $# -eq ${n} ] || u; ` +
+    "for x; do case $x in ''|*[!0-9]*) u ;; esac; done; runs=$*; " +
+    `set -- $o; [ $# -eq ${n} ] || u; busy=0; ` +
+    "for x; do case $x in " +
+    "active|activating|deactivating|reloading|refreshing) busy=1 ;; " +
+    "inactive|failed) ;; *) u ;; esac; done; " +
+    `echo "@@UPDATER-RUNS:$(echo $runs | tr ' ' ,)"; ` +
+    '[ "$busy" = 1 ] && echo @@UPDATER-BUSY:running || echo @@UPDATER-BUSY:idle';
+})();
+
+/** What HOST_UPDATER_CHECK_CMD printed. `idle` needs the start times too: without them
+ *  it is `unknown`, since a later check could not tell whether a unit ran in between. */
+export function hostUpdaterCheck(
+  out: string,
+): { state: "running" | "idle" | "unknown"; runs: string | null } {
+  const m = /@@UPDATER-BUSY:(running|idle|unknown)/.exec(out);
+  const r = /@@UPDATER-RUNS:([0-9]+(?:,[0-9]+)*)/.exec(out);
+  const state = m ? m[1] as "running" | "idle" | "unknown" : "unknown";
+  const runs = r ? r[1] : null;
+  return { state: state === "idle" && runs === null ? "unknown" : state, runs };
+}
 
 /** The state HOST_UPDATER_CHECK_CMD printed; "unknown" when there is no marker. */
 export function hostUpdaterState(out: string): "running" | "idle" | "unknown" {
-  const m = /@@UPDATER-BUSY:(running|idle|unknown)/.exec(out);
-  return m ? m[1] as "running" | "idle" | "unknown" : "unknown";
+  return hostUpdaterCheck(out).state;
 }
 
 /** The built-in OS upgrade, for the package manager the machine has. Works as root
@@ -6385,7 +6404,8 @@ export const model = {
         "osUpdatePolicy is managed, or auto with allowSafeOsUpdate: true (auto without it: " +
         "the host upgrades itself; scan-only: never upgraded). On an auto machine it is also " +
         "refused, before the snapshot, while the host's own updater runs (or when that " +
-        "cannot be read).",
+        "cannot be read); when the updater started while the snapshot was taken, the " +
+        "snapshot is deleted and the run refused, with nothing else changed.",
       arguments: z.object({
         host: z.string().min(1).describe("Machine (host) to update"),
         mode: z.enum(["safe", "full"]).default("safe").describe(
@@ -6533,14 +6553,17 @@ export const model = {
         // snapshot would catch a half-done package transaction (and a rollback would restore
         // it), and the upgrade would wait for or fail on the package lock. So refuse, before
         // any change, unless the host says its updater is idle. A plugged osUpdater owns the
-        // OS layer, so it is not asked.
+        // OS layer, so it is not asked. The start times it gives are checked again after
+        // the snapshot (below).
+        let updaterRuns: string | null = null;
         if (
           !os.model &&
           capabilitiesFor(machine, context.globalArgs).autoUpdates !== null
         ) {
-          const state = hostUpdaterState(
+          const { state, runs } = hostUpdaterCheck(
             (await transport.exec(HOST_UPDATER_CHECK_CMD, 30)).out,
           );
+          updaterRuns = runs;
           if (state !== "idle") {
             throw new Error(
               state === "running"
@@ -6561,6 +6584,30 @@ export const model = {
           log(`snapshot ${snap} (${snapper.where})`);
           if (!(await snapper.snapshot(snap))) {
             throw new Error(snapshotFailedMessage(snapper.ref, args.host));
+          }
+          // An updater that started after the first check could be in a transaction in
+          // the snapshot. Then it still runs now, or its start time moved: either way the
+          // snapshot must never be rolled back to, so delete it and change nothing. The
+          // snapshot is not recorded yet, so pruneSnapshots would never find it.
+          if (updaterRuns !== null) {
+            const again = hostUpdaterCheck(
+              (await transport.exec(HOST_UPDATER_CHECK_CMD, 30)).out,
+            );
+            if (again.state !== "idle" || again.runs !== updaterRuns) {
+              const deleted = await snapper.delete(snap);
+              throw new Error(
+                `safeOsUpdate of ${args.host} refused: the host's own updater ${
+                  again.state === "unknown"
+                    ? "could not be read again"
+                    : "started"
+                } while snapshot ${snap} was taken, so the snapshot can hold a half-done package transaction; ${
+                  deleted
+                    ? "the snapshot was deleted"
+                    : "deleting it FAILED: delete it by hand and never roll back to it"
+                }; nothing else was changed, run it again when the updater has finished`,
+              );
+            }
+            log("host updater still idle after the snapshot");
           }
         }
 
@@ -7167,7 +7214,7 @@ export const model = {
     },
     pruneSnapshots: {
       description:
-        "Delete retained pre-update snapshots that are past their retention window, health-confirmed, reboot-confirmed (when the update needed a reboot), AND pass a fresh healthcheck now. Each one is deleted through the snapshotter that took it (recorded on the snapshot: built-in VM node model / CT pct, or a pluggable `snapshotter` model's deleteSnapshot). Nothing else deletes snapshots. Use dryRun to preview.",
+        "Delete retained pre-update snapshots that are past their retention window, health-confirmed, reboot-confirmed (when the update needed a reboot), AND pass a fresh healthcheck now. Each one is deleted through the snapshotter that took it (recorded on the snapshot: built-in VM node model / CT pct, or a pluggable `snapshotter` model's deleteSnapshot). Nothing else deletes a recorded snapshot (safeOsUpdate deletes one it has just taken, before it records it, when the host updater started during it). Use dryRun to preview.",
       arguments: z.object({
         host: z.string().optional().describe(
           "Limit to one host (default: all tracked snapshots)",

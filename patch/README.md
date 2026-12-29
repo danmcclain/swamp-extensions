@@ -324,10 +324,13 @@ host's own updater runs now (`dnf-automatic`, `dnf-automatic-install`,
 when the answer cannot be read (no systemctl, systemctl fails, or it gives no
 known state for each unit), it refuses before the snapshot and changes
 nothing: a snapshot then could catch a half-done package transaction, and a
-rollback would restore it. Run it again later. The check does not hold the
-package lock, so an updater that starts after the check can still meet the
-upgrade: dnf waits for the lock, apt stops with an error and the run fails with
-no rollback (the host is still healthy). So schedule the run away from the
+rollback would restore it. Run it again later. After the snapshot it asks again,
+and compares when each unit last started: if an updater started in between, it
+deletes that snapshot and refuses, with nothing else changed. The check does not
+hold the package lock, so an updater that starts after the second check can
+still meet the upgrade (the snapshot is then clean): dnf waits for the lock, apt
+stops with an error and the run fails with no rollback (the host is still
+healthy). So schedule the run away from the
 updater's timer. dnf-automatic runs at 06:00 plus up to 60 minutes. On apt,
 `apt-daily.timer` runs twice a day with up to 12 hours of random delay, so no
 window is free of it; there, a run that fails on the lock is the expected case

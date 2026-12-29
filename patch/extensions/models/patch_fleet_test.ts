@@ -2560,10 +2560,14 @@ const AUTO_SAFE_VM = {
   allowSafeOsUpdate: true,
 };
 
+/** The updater check's answer: idle, with each unit's last start time. */
+const updaterIdle = (runs = "0,0,0,0,0") =>
+  execOut(`@@UPDATER-RUNS:${runs}\n@@UPDATER-BUSY:idle`);
+
 Deno.test("safeOsUpdate: an auto VM with allowSafeOsUpdate and an idle updater is snapshotted and upgraded like a managed one", async () => {
   await withFake({
     ...osUpdateEnv(),
-    FAKE_SWAMP_UPDATER: execOut("@@UPDATER-BUSY:idle"),
+    FAKE_SWAMP_UPDATER: updaterIdle("0,0,0,5,7"),
   }, async () => {
     const t = mkCtx({ sshModel: "ssh", machines: [AUTO_SAFE_VM] });
     await model.methods.safeOsUpdate.execute(
@@ -2577,23 +2581,72 @@ Deno.test("safeOsUpdate: an auto VM with allowSafeOsUpdate and an idle updater i
     assertEquals(os.outcome, "updated");
     assertMatch(String(os.snapshot), /^preupdate-\d{4}-\d{2}-\d{2}T/);
     assertEquals(t.one("snapshot").status, "active");
-    // The updater check ran, before the snapshot.
+    // The updater check ran once before the snapshot and once after it, and the
+    // snapshot was kept.
     const names = t.calls.map((c) =>
       `${c.method} ${JSON.stringify(c.arguments ?? {})}`
     );
-    const check = names.findIndex((n) => n.includes("@@UPDATER-BUSY"));
+    const checks = names.flatMap((n, i) =>
+      n.includes("@@UPDATER-BUSY") ? [i] : []
+    );
     const snapshot = names.findIndex((n) => n.startsWith("snapshotVm "));
-    assert(check >= 0, `no updater check in ${names.join(" | ")}`);
     assert(snapshot >= 0, `no snapshot call in ${names.join(" | ")}`);
-    assert(check < snapshot, "the check runs before the snapshot");
+    assertEquals(checks.length, 2, `checks in ${names.join(" | ")}`);
+    assert(checks[0] < snapshot && snapshot < checks[1]);
+    assert(!names.some((n) => n.startsWith("deleteVmSnapshot ")));
   });
 });
+
+for (
+  const [second, text] of [
+    [updaterIdle("0,0,0,5,9"), "the host's own updater started while snapshot"],
+    [
+      execOut("@@UPDATER-RUNS:0,0,0,5,7\n@@UPDATER-BUSY:running"),
+      "the host's own updater started while snapshot",
+    ],
+    [execOut(""), "the host's own updater could not be read again"],
+  ] as const
+) {
+  Deno.test(`safeOsUpdate: an updater that starts during the snapshot deletes it and changes nothing (${text})`, async () => {
+    await withFake({
+      ...osUpdateEnv(),
+      FAKE_SWAMP_UPDATER_1: updaterIdle("0,0,0,5,7"),
+      FAKE_SWAMP_UPDATER_2: second,
+    }, async () => {
+      const t = mkCtx({ sshModel: "ssh", machines: [AUTO_SAFE_VM] });
+      const err = await assertRejects(
+        () =>
+          model.methods.safeOsUpdate.execute(
+            model.methods.safeOsUpdate.arguments.parse({ host: "web1" }),
+            t.ctx,
+          ),
+        Error,
+        text,
+      );
+      assertStringIncludes(err.message, "the snapshot was deleted");
+      const names = t.calls.map((c) => c.method);
+      const snap = names.indexOf("snapshotVm");
+      const del = names.indexOf("deleteVmSnapshot");
+      assert(snap >= 0 && del > snap, `calls: ${names.join(" | ")}`);
+      // Nothing was upgraded and nothing recorded.
+      assert(
+        !t.calls.some((c) =>
+          JSON.stringify(c.arguments ?? {}).includes("dnf-upgrade")
+        ),
+      );
+      assertEquals(t.written("snapshot"), []);
+      assertEquals(t.written("osUpdate"), []);
+    });
+  });
+}
 
 for (
   const [state, text] of [
     ["running", "the host's own updater is running now"],
     ["unknown", "could not read whether the host's own updater is running"],
     ["", "could not read whether the host's own updater is running"],
+    // idle without the start times: a second check could not compare them.
+    ["idle", "could not read whether the host's own updater is running"],
   ] as const
 ) {
   Deno.test(`safeOsUpdate: an auto VM whose updater state is "${state}" is refused before the snapshot`, async () => {
@@ -2639,27 +2692,41 @@ Deno.test("HOST_UPDATER_CHECK_CMD: activating counts as running; idle needs a st
   // Run the real command with a fake systemctl that prints the given states.
   const dir = await Deno.makeTempDir();
   try {
-    const run = async (states: string[], exit = 0) => {
+    // One value for each unit, with the blank lines systemctl prints between them.
+    const fill = (pad: string, s: string[]) => {
+      const all = [...s];
+      while (all.length < fleet.HOST_UPDATER_UNITS.length) all.push(pad);
+      return all.flatMap((x, i) => i ? ["", x] : [x]);
+    };
+    const each = (...s: string[]) => fill("inactive", s);
+    const times = (...s: string[]) => fill("0", s);
+    const lines = (v: string[]) => v.map((s) => `'${s}'`).join(" ");
+    const check = async (states: string[], exit = 0, starts = times()) => {
       await Deno.writeTextFile(
         `${dir}/systemctl`,
-        `#!/bin/sh\nprintf '%s\\n' ${
-          states.map((s) => `'${s}'`).join(" ")
-        }\nexit ${exit}\n`,
+        `#!/bin/sh\ncase "$3" in\n` +
+          `  InactiveExitTimestampMonotonic) printf '%s\\n' ${
+            lines(starts)
+          } ;;\n` +
+          `  *) printf '%s\\n' ${lines(states)} ;;\nesac\nexit ${exit}\n`,
       );
       await Deno.chmod(`${dir}/systemctl`, 0o755);
       const out = await new Deno.Command("sh", {
         args: ["-c", fleet.HOST_UPDATER_CHECK_CMD],
         env: { PATH: `${dir}:/usr/bin:/bin` },
       }).output();
-      return fleet.hostUpdaterState(new TextDecoder().decode(out.stdout));
+      return fleet.hostUpdaterCheck(new TextDecoder().decode(out.stdout));
     };
-    // One state for each unit, with the blank lines systemctl prints between them.
-    const each = (...s: string[]) => {
-      const all = [...s];
-      while (all.length < fleet.HOST_UPDATER_UNITS.length) all.push("inactive");
-      return all.flatMap((x, i) => i ? ["", x] : [x]);
-    };
+    const run = async (states: string[], exit = 0, starts = times()) =>
+      (await check(states, exit, starts)).state;
     assertEquals(await run(each()), "idle");
+    // The start times come back in unit order; they are needed for idle.
+    assertEquals(
+      await check(each(), 0, times("0", "12", "0", "345")),
+      { state: "idle", runs: "0,12,0,345,0" },
+    );
+    assertEquals(await run(each(), 0, ["0", "0"]), "unknown");
+    assertEquals(await run(each(), 0, times("n/a")), "unknown");
     assertEquals(await run(each("inactive", "activating")), "running");
     assertEquals(await run(each("active")), "running");
     assertEquals(await run(each("deactivating")), "running");

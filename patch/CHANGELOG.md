@@ -19,7 +19,9 @@ published before the monorepo, or from a squashed branch).
   machine is a configuration error.
 - On such a machine, `safeOsUpdate` refuses before the snapshot, and changes
   nothing, while the host's own updater runs (or when that cannot be read), so a
-  snapshot never catches a half-done package transaction.
+  snapshot never catches a half-done package transaction. It asks again after
+  the snapshot: when an updater started in between, it deletes the snapshot and
+  refuses.
 
 ## 2026.12.29.1 (2026-12-29)
 
