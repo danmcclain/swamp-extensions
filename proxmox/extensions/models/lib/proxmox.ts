@@ -98,6 +98,24 @@ export function pinnedCaCert(tls: TlsOptions | undefined): string | null {
   return ca;
 }
 
+/**
+ * No answer from Proxmox itself: the connection failed or broke, or a proxy in
+ * front of it could not reach it. The same call can work a moment later. A call
+ * that changes something can have reached Proxmox all the same.
+ */
+export class NoAnswerError extends Error {}
+
+/** curl: no DNS answer, no connection, or a connection that broke. */
+const NO_ANSWER_CURL = [6, 7, 18, 28, 35, 52, 55, 56];
+
+/** Gateway errors, and pveproxy's own codes (595 to 599) for a node that it
+ *  cannot reach. A plain 500 is an answer: Proxmox uses it for real errors. */
+function httpError(status: number, message: string): Error {
+  return [502, 503, 504].includes(status) || (status >= 595 && status <= 599)
+    ? new NoAnswerError(message)
+    : new Error(message);
+}
+
 /** A request for fetchWithCurl. */
 export interface CurlRequest {
   method?: string;
@@ -163,7 +181,10 @@ async function runCurl(args: string[]) {
 
   if (code !== 0) {
     const errorText = new TextDecoder().decode(stderr);
-    throw new Error(`curl failed with code ${code}: ${errorText}`);
+    const message = `curl failed with code ${code}: ${errorText}`;
+    throw NO_ANSWER_CURL.includes(code)
+      ? new NoAnswerError(message)
+      : new Error(message);
   }
 
   const output = new TextDecoder().decode(stdout);
@@ -211,7 +232,10 @@ export async function waitForTask(
     });
 
     if (!response.ok) {
-      throw new Error(`Task status check failed: ${response.status}`);
+      throw httpError(
+        response.status,
+        `Task status check failed: ${response.status}`,
+      );
     }
 
     const result = await response.json();
@@ -367,7 +391,8 @@ export async function pveCall(
     tls: tlsOptions(conn),
   });
   if (!response.ok) {
-    throw new Error(
+    throw httpError(
+      response.status,
       `${what} failed: HTTP ${response.status} ${
         response.text().slice(0, 500)
       }`,

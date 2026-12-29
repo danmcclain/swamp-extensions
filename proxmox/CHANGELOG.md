@@ -9,6 +9,25 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.29.1 (2026-12-29)
+
+Fixes for vm `delete` with `waitForClonesSeconds`. Its arguments do not change,
+and a delete without a wait works as before.
+
+- The wait never deletes a template that was rebuilt with the same number and
+  name. Before each new attempt it compares the creation time and the `vmgenid`,
+  which Proxmox sets for each new VM. A template that has neither is not waited
+  for: the method fails at the first refusal.
+- When someone else deletes the template during the wait, the method succeeds.
+  It failed before. It first asks Proxmox if the number is free in the whole
+  cluster, so a template that moved to another node, or that the token can no
+  longer see, is not reported as deleted.
+- A connection that fails for a moment, or a gateway error, no longer ends the
+  wait. The method tries again until the time is up. Before it repeats a delete
+  that got no answer, it checks the template again.
+- The README and the argument now say that the run holds the definition's lock
+  while it waits.
+
 ## 2026.12.25.1 (2026-12-29)
 
 vm `delete` takes an optional `waitForClonesSeconds`. For a template with a

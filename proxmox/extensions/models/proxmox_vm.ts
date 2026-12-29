@@ -15,6 +15,7 @@ import {
   createMethodLogger,
   dropRemovedAuthArgs,
   getVmIpWithRetry,
+  NoAnswerError,
   nodePath,
   POOL_NAME_RE,
   ProxmoxConnectionArgs,
@@ -76,12 +77,13 @@ const ShutdownArgs = z.object({
 const DeleteArgs = z.object({
   vmName: VmNameArg,
   waitForClonesSeconds: z.number().int().min(0).max(3600).default(0).describe(
-    "For a template: when Proxmox refuses the delete because a linked clone still exists, try again for up to this many seconds (default 0: fail at once). It never deletes a clone",
+    "For a template: when Proxmox refuses the delete because a linked clone still exists, try again for up to this many seconds (default 0: fail at once). It never deletes a clone. The run holds this definition's lock while it waits, so delete the clones through another definition",
   ),
 });
 
-/** Seconds between two delete attempts while a linked clone exists. */
-const CLONE_POLL_SECONDS = 10;
+/** Seconds between two delete attempts while a linked clone exists. An object,
+ *  so the tests can make it shorter. */
+export const cloneWait = { pollSeconds: 10 };
 
 /**
  * True for the exit status of a delete that Proxmox refused because a linked
@@ -424,6 +426,50 @@ async function listVms(g: VmGlobalArgs, auth: PveAuth): Promise<PveVm[]> {
   );
 }
 
+/**
+ * Fails when any guest of the cluster has this number. A VM list cannot tell:
+ * it holds one node only, and leaves out what the token may not see. This call
+ * looks at the whole cluster, and needs no privilege.
+ */
+async function assertVmidFree(
+  g: VmGlobalArgs,
+  auth: PveAuth,
+  vmid: number,
+): Promise<void> {
+  const free = await pveCall(
+    g,
+    auth,
+    "GET",
+    `${g.apiUrl}/api2/json/cluster/nextid?vmid=${vmid}`,
+    `Vmid ${vmid} is not in the VM list of node ${g.node} any more. Checking that it is free in the cluster`,
+  );
+  if (Number(free) !== vmid) {
+    throw new Error(`Proxmox did not say that vmid ${vmid} is free`);
+  }
+}
+
+/**
+ * What tells a VM from another one with the same number and name: Proxmox sets
+ * the creation time (in `meta`) and a random `vmgenid` when it makes a VM. Null
+ * when the VM has neither.
+ */
+async function vmIdentity(
+  g: VmGlobalArgs,
+  auth: PveAuth,
+  vmid: number,
+): Promise<string | null> {
+  const config = await pveCall(
+    g,
+    auth,
+    "GET",
+    nodePath(g, `/qemu/${vmid}/config`),
+    `Reading the config of vmid ${vmid}`,
+  ) as { meta?: string; vmgenid?: string } | null;
+  const vmgenid = config?.vmgenid === "0" ? undefined : config?.vmgenid;
+  if (!config?.meta && !vmgenid) return null;
+  return JSON.stringify([config?.meta ?? null, vmgenid ?? null]);
+}
+
 async function resolveVm(
   g: VmGlobalArgs,
   auth: PveAuth,
@@ -580,7 +626,7 @@ export const MigrateArgs = z.object({
 
 export const model = {
   type: "@dmc/proxmox/vm",
-  version: "2026.12.25.1",
+  version: "2026.12.29.1",
   globalArguments: ProxmoxConnectionArgs,
   upgrades: [
     {
@@ -629,6 +675,12 @@ export const model = {
       toVersion: "2026.12.25.1",
       description:
         "Additive: delete takes an optional waitForClonesSeconds, to wait until a template's last linked clone is gone. Existing calls are unchanged",
+      upgradeAttributes: dropRemovedAuthArgs,
+    },
+    {
+      toVersion: "2026.12.29.1",
+      description:
+        "No argument changes: a delete that waits for linked clones never deletes a rebuilt template, succeeds when the template is gone, and survives a short API outage",
       upgradeAttributes: dropRemovedAuthArgs,
     },
   ],
@@ -1071,48 +1123,129 @@ export const model = {
           });
         }
 
+        // DELETE goes by number only, and someone can replace the VM during a
+        // long wait: remember which VM this is.
+        const identity = waitForClonesSeconds > 0
+          ? await vmIdentity(g, auth, vm.vmid)
+          : null;
         const deadline = Date.now() + waitForClonesSeconds * 1000;
-        let taskResult;
-        while (true) {
+        const pause = async (why: string) => {
+          const left = Math.max(0, deadline - Date.now());
+          log.info("{why}, trying again for {left} s", {
+            why,
+            left: Math.ceil(left / 1000),
+          });
+          await sleep(
+            Math.min(left, cloneWait.pollSeconds * 1000),
+            context.signal,
+          );
           // A cancelled run must not delete anything later: serve lives on.
           context.signal?.throwIfAborted();
+        };
+        let waiting = false;
+        const canRetry = (e: unknown) =>
+          waiting && e instanceof NoAnswerError && Date.now() < deadline;
+        /** A read that a short outage does not end, once the wait has begun. */
+        const read = async <T>(call: () => Promise<T>): Promise<T> => {
+          while (true) {
+            try {
+              return await call();
+            } catch (e) {
+              if (!canRetry(e)) throw e;
+              await pause((e as Error).message);
+            }
+          }
+        };
+        /** False when a VM has the number or the name. Fails when the template
+         *  only left the list: on another node, or hidden from the token. */
+        const isGone = async (vms: PveVm[]): Promise<boolean> => {
+          if (vms.some((v) => v.vmid === vm.vmid || v.name === vmName)) {
+            return false;
+          }
+          await read(() => assertVmidFree(g, auth, vm.vmid));
+          return true;
+        };
+        /** False when the template is gone; fails when it is another VM. */
+        const stillThere = async (): Promise<boolean> => {
+          const vms = await read(() => listVms(g, auth));
+          if (await isGone(vms)) return false;
+          const now = vms.find((v) => v.vmid === vm.vmid);
+          if (
+            now?.name !== vmName || now.template !== 1 ||
+            await read(() => vmIdentity(g, auth, vm.vmid)) !== identity
+          ) {
+            throw new Error(
+              `vmid ${vm.vmid} is no longer the same template "${vmName}" (changed while waiting for its linked clones), not deleting it`,
+            );
+          }
+          return true;
+        };
+        /** One attempt. True when the VM is gone, false to try again. */
+        const attempt = async (): Promise<boolean> => {
+          if (waiting && !await stillThere()) {
+            log.info("VM {vmid} is gone already", { vmid: vm.vmid });
+            return true;
+          }
+          context.signal?.throwIfAborted();
           log.info("Sending delete command for VM {vmid}", { vmid: vm.vmid });
-          const upid = await pveCall(
-            g,
-            auth,
-            "DELETE",
-            nodePath(g, `/qemu/${vm.vmid}`),
-            `Deleting VM "${vmName}" (vmid ${vm.vmid})`,
-          );
-          taskResult = await runTask(g, auth, upid);
-          if (taskResult.success) break;
-          const left = deadline - Date.now();
-          if (!isLinkedCloneRefusal(taskResult.exitstatus) || left <= 0) {
+          let upid;
+          try {
+            upid = await pveCall(
+              g,
+              auth,
+              "DELETE",
+              nodePath(g, `/qemu/${vm.vmid}`),
+              `Deleting VM "${vmName}" (vmid ${vm.vmid})`,
+            );
+          } catch (e) {
+            // Proxmox can have started this delete: look again before another.
+            if (!canRetry(e)) throw e;
+            await pause((e as Error).message);
+            return false;
+          }
+          const taskResult = await read(() => runTask(g, auth, upid));
+          if (taskResult.success) {
+            log.info("VM {vmid} deleted ({polls} polls)", {
+              vmid: vm.vmid,
+              polls: taskResult.pollCount,
+            });
+            return true;
+          }
+          if (
+            !isLinkedCloneRefusal(taskResult.exitstatus) ||
+            Date.now() >= deadline
+          ) {
             throw new Error(
               `VM "${vmName}" (vmid ${vm.vmid}) deletion failed: ${taskResult.exitstatus}`,
             );
           }
-          log.info(
-            "VM {vmid} still has a linked clone, trying again for {left} s",
-            { vmid: vm.vmid, left: Math.ceil(left / 1000) },
-          );
-          await sleep(
-            Math.min(left, CLONE_POLL_SECONDS * 1000),
-            context.signal,
-          );
-          // DELETE goes by number only, so check that the number still belongs
-          // to this template: someone can replace the VM during a long wait.
-          const now = (await listVms(g, auth)).find((v) => v.vmid === vm.vmid);
-          if (now?.name !== vmName || now.template !== 1) {
+          if (identity === null) {
             throw new Error(
-              `vmid ${vm.vmid} is no longer the template "${vmName}" (changed while waiting for its linked clones), not deleting it`,
+              `VM "${vmName}" (vmid ${vm.vmid}) has a linked clone, and its config has no creation time and no vmgenid, so a wait could delete another VM: delete it again when the clone is gone`,
             );
           }
+          waiting = true;
+          await pause(`VM ${vm.vmid} still has a linked clone`);
+          return false;
+        };
+
+        context.signal?.throwIfAborted();
+        while (true) {
+          try {
+            if (await attempt()) break;
+          } catch (e) {
+            // Someone else can delete the template between two calls of an
+            // attempt, and the second one then fails.
+            if (!waiting || context.signal?.aborted) throw e;
+            const gone = await listVms(g, auth).then(isGone).catch(() => false);
+            if (!gone) throw e;
+            log.info("VM {vmid} is gone: {error}", {
+              vmid: vm.vmid,
+              error: (e as Error).message,
+            });
+            break;
+          }
         }
-        log.info("VM {vmid} deleted ({polls} polls)", {
-          vmid: vm.vmid,
-          polls: taskResult.pollCount,
-        });
 
         const handle = await context.writeResource("vm", vmName, {
           vmid: vm.vmid,

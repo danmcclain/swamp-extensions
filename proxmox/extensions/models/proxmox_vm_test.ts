@@ -50,6 +50,18 @@ interface Seen {
   headers: string;
 }
 
+/** A route's answer that is not HTTP 200: an HTTP status, or a curl exit code. */
+class Broken {
+  constructor(readonly at: { status: number } | { curl: number }) {}
+}
+
+function answer(body: unknown) {
+  if (!(body instanceof Broken)) return httpOutput(200, body);
+  return "curl" in body.at
+    ? { stdout: "", stderr: "no connection", code: body.at.curl }
+    : httpOutput(body.at.status, {});
+}
+
 /** Route curl calls by "METHOD path-suffix"; a route may hold a list (one body per call). */
 function router(routes: Record<string, unknown>) {
   const seen: Seen[] = [];
@@ -66,10 +78,10 @@ function router(routes: Record<string, unknown>) {
     for (const [key, body] of Object.entries(routes)) {
       const [m, suffix] = key.split(" ");
       if (m !== method || !url.endsWith(suffix)) continue;
-      if (!Array.isArray(body)) return httpOutput(200, body);
+      if (!Array.isArray(body)) return answer(body);
       if (!queues.has(key)) queues.set(key, [...body]);
       const q = queues.get(key)!;
-      return httpOutput(200, q.length > 1 ? q.shift() : q[0]);
+      return answer(q.length > 1 ? q.shift() : q[0]);
     }
     return httpOutput(404, {
       errors: { path: `no route for ${method} ${url}` },
@@ -271,17 +283,59 @@ Deno.test("delete stops a running VM, then deletes it", async () => {
 const LINKED =
   "base volume 'nfs:9200/base-9200-disk-0.qcow2' is still in use by linked cloned";
 
+const TPL = { vmid: 9200, name: "tpl", status: "stopped", template: 1 };
+const CONFIG = {
+  meta: "creation-qemu=10.1.2,ctime=1766000000",
+  vmgenid: "0b1c2d3e-0000-4000-8000-000000000001",
+};
+const TASK = `GET /tasks/${encodeURIComponent(UPID)}/status`;
+const FREE = "GET /cluster/nextid?vmid=9200";
+const ends = (exitstatus: string) => ({
+  data: { status: "stopped", exitstatus },
+});
+
 /** A template whose delete task ends with each of these states in turn. */
 function templateDelete(...exits: string[]) {
   return router({
-    "GET /nodes/pve/qemu": {
-      data: [{ vmid: 9200, name: "tpl", status: "stopped", template: 1 }],
-    },
+    "GET /nodes/pve/qemu": { data: [TPL] },
+    "GET /nodes/pve/qemu/9200/config": { data: CONFIG },
     "DELETE /nodes/pve/qemu/9200": { data: UPID },
-    [`GET /tasks/${encodeURIComponent(UPID)}/status`]: exits.map((
-      exitstatus,
-    ) => ({ data: { status: "stopped", exitstatus } })),
+    [TASK]: exits.map(ends),
   });
+}
+
+/** Deletes `tpl` with a wait and short pauses. `routes` replace the defaults,
+ *  where one clone blocks the first attempt only. */
+async function waitingDelete(routes: Record<string, unknown> = {}) {
+  const { context, getWrittenResources } = testContext({ globalArgs });
+  const { seen, handler } = router({
+    "GET /nodes/pve/qemu": { data: [TPL] },
+    "GET /nodes/pve/qemu/9200/config": { data: CONFIG },
+    "DELETE /nodes/pve/qemu/9200": { data: UPID },
+    [TASK]: [ends(LINKED), ends("OK")],
+    [FREE]: { data: "9200" },
+    ...routes,
+  });
+  const before = vmModule.cloneWait.pollSeconds;
+  vmModule.cloneWait.pollSeconds = 0.05;
+  let error = "";
+  try {
+    await withMockedCommand(handler, () =>
+      model.methods.delete.execute(
+        { vmName: "tpl", waitForClonesSeconds: 2 },
+        context,
+      ));
+  } catch (e) {
+    error = (e as Error).message;
+  } finally {
+    vmModule.cloneWait.pollSeconds = before;
+  }
+  assertTokenOnly(seen);
+  return {
+    error,
+    deletes: seen.filter((s) => s.method === "DELETE").length,
+    status: getWrittenResources()[0]?.data.status,
+  };
 }
 
 Deno.test("delete with waitForClonesSeconds tries again until the last linked clone is gone", async () => {
@@ -299,35 +353,187 @@ Deno.test("delete with waitForClonesSeconds tries again until the last linked cl
 });
 
 Deno.test("delete does not try again when the vmid is no longer that template", async () => {
-  const tpl = { vmid: 9200, name: "tpl", status: "stopped", template: 1 };
   for (
     const after of [
-      [], // gone
-      [{ ...tpl, name: "other" }], // another VM took the number
-      [{ ...tpl, template: 0 }], // replaced by a VM that is not a template
-      [{ ...tpl, vmid: 9300 }], // the name moved to another number
+      [{ ...TPL, name: "other" }], // another VM took the number
+      [{ ...TPL, template: 0 }], // replaced by a VM that is not a template
+      [{ ...TPL, vmid: 9300 }], // the name moved to another number
+      [{ ...TPL, name: "other" }, { ...TPL, vmid: 9300 }], // both
     ]
   ) {
-    const { context, getWrittenResources } = testContext({ globalArgs });
-    const { seen, handler } = router({
-      "GET /nodes/pve/qemu": [{ data: [tpl] }, { data: after }],
-      "DELETE /nodes/pve/qemu/9200": { data: UPID },
-      [`GET /tasks/${encodeURIComponent(UPID)}/status`]: {
-        data: { status: "stopped", exitstatus: LINKED },
-      },
+    const r = await waitingDelete({
+      "GET /nodes/pve/qemu": [{ data: [TPL] }, { data: after }],
     });
-    await withMockedCommand(handler, () =>
-      assertRejects(
-        () =>
-          model.methods.delete.execute(
-            { vmName: "tpl", waitForClonesSeconds: 1 },
-            context,
-          ),
-        Error,
-        'no longer the template "tpl"',
-      ));
-    assertEquals(seen.filter((s) => s.method === "DELETE").length, 1);
-    assertEquals(getWrittenResources().length, 0);
+    assertStringIncludes(r.error, 'no longer the same template "tpl"');
+    assertEquals([r.deletes, r.status], [1, undefined]);
+  }
+});
+
+Deno.test("delete does not delete a template that was rebuilt with the same number and name", async () => {
+  for (
+    const rebuilt of [
+      { ...CONFIG, meta: "creation-qemu=10.1.2,ctime=1766000009" },
+      { ...CONFIG, vmgenid: "0b1c2d3e-0000-4000-8000-000000000002" },
+      {},
+    ]
+  ) {
+    const r = await waitingDelete({
+      "GET /nodes/pve/qemu/9200/config": [{ data: CONFIG }, { data: rebuilt }],
+    });
+    assertStringIncludes(r.error, 'no longer the same template "tpl"');
+    assertEquals([r.deletes, r.status], [1, undefined]);
+  }
+});
+
+Deno.test("delete does not wait for a template that it could not know again", async () => {
+  for (const config of [{}, { vmgenid: "0" }]) {
+    const r = await waitingDelete({
+      "GET /nodes/pve/qemu/9200/config": { data: config },
+    });
+    assertStringIncludes(r.error, "no creation time and no vmgenid");
+    assertEquals([r.deletes, r.status], [1, undefined]);
+  }
+});
+
+Deno.test("delete succeeds when someone else deletes the template during the wait", async () => {
+  const r = await waitingDelete({
+    "GET /nodes/pve/qemu": [{ data: [TPL] }, { data: [] }],
+  });
+  assertEquals(r, { error: "", deletes: 1, status: "deleted" });
+});
+
+Deno.test("delete does not call a template gone that only left the VM list", async () => {
+  // On another node, or hidden from the token: Proxmox says HTTP 400, in use.
+  const inUse = new Broken({ status: 400 });
+  const list = "GET /nodes/pve/qemu";
+  const cases: Array<[Record<string, unknown>, string, number]> = [
+    [{ [list]: [{ data: [TPL] }, { data: [] }] }, "free in the cluster", 1],
+    // The token loses its right between the list and the next call.
+    [
+      {
+        [list]: [{ data: [TPL] }, { data: [TPL] }, { data: [] }],
+        "GET /nodes/pve/qemu/9200/config": [
+          { data: CONFIG },
+          new Broken({ status: 403 }),
+        ],
+      },
+      "HTTP 403",
+      1,
+    ],
+    [
+      {
+        [list]: [{ data: [TPL] }, { data: [TPL] }, { data: [] }],
+        "DELETE /nodes/pve/qemu/9200": [
+          { data: UPID },
+          new Broken({ status: 403 }),
+        ],
+      },
+      "HTTP 403",
+      2,
+    ],
+  ];
+  for (const [routes, text, deletes] of cases) {
+    for (const free of [inUse, { data: null }]) {
+      const r = await waitingDelete({ ...routes, [FREE]: free });
+      if (free === inUse) assertStringIncludes(r.error, text);
+      assert(r.error !== "");
+      assertEquals([r.deletes, r.status], [deletes, undefined]);
+    }
+  }
+});
+
+Deno.test("delete succeeds when the template disappears between two calls", async () => {
+  const list = "GET /nodes/pve/qemu";
+  const lists = [{ data: [TPL] }, { data: [TPL] }, { data: [] }];
+  const missing = new Broken({ status: 500 });
+  const cases: Array<[Record<string, unknown>, number]> = [
+    [{
+      [list]: lists,
+      "GET /nodes/pve/qemu/9200/config": [{ data: CONFIG }, missing],
+    }, 1],
+    [{
+      [list]: lists,
+      "DELETE /nodes/pve/qemu/9200": [{ data: UPID }, missing],
+    }, 2],
+    [{
+      [list]: lists,
+      [TASK]: [ends(LINKED), ends("Configuration file does not exist")],
+    }, 2],
+  ];
+  for (const [routes, deletes] of cases) {
+    assertEquals(await waitingDelete(routes), {
+      error: "",
+      deletes,
+      status: "deleted",
+    });
+    // Still in the list: then it is a real error.
+    const r = await waitingDelete({ ...routes, [list]: { data: [TPL] } });
+    assert(r.error !== "");
+    assertEquals([r.deletes, r.status], [deletes, undefined]);
+  }
+});
+
+Deno.test("delete goes on waiting after calls that get no answer", async () => {
+  const down = new Broken({ curl: 7 });
+  const proxy = new Broken({ status: 595 });
+  const cases: Array<[Record<string, unknown>, number]> = [
+    [
+      {
+        "GET /nodes/pve/qemu": [{ data: [TPL] }, down, proxy, { data: [TPL] }],
+      },
+      2,
+    ],
+    [{
+      "GET /nodes/pve/qemu/9200/config": [{ data: CONFIG }, down, {
+        data: CONFIG,
+      }],
+    }, 2],
+    // The poll of the running task: no second delete.
+    [{ [TASK]: [ends(LINKED), proxy, down, ends("OK")] }, 2],
+    // The delete itself: it did not arrive, so there is one more.
+    [
+      { "DELETE /nodes/pve/qemu/9200": [{ data: UPID }, down, { data: UPID }] },
+      3,
+    ],
+    // It did arrive, and only the answer was lost: the template is gone.
+    [{
+      "DELETE /nodes/pve/qemu/9200": [{ data: UPID }, down],
+      "GET /nodes/pve/qemu": [{ data: [TPL] }, { data: [TPL] }, { data: [] }],
+    }, 2],
+  ];
+  for (const [routes, deletes] of cases) {
+    assertEquals(await waitingDelete(routes), {
+      error: "",
+      deletes,
+      status: "deleted",
+    });
+  }
+});
+
+Deno.test("delete does not repeat a call that got a real error", async () => {
+  for (const at of [{ status: 403 }, { status: 500 }, { curl: 60 }]) {
+    const r = await waitingDelete({
+      "GET /nodes/pve/qemu": [{ data: [TPL] }, new Broken(at), { data: [TPL] }],
+    });
+    // The third answer is good: only a repeated call would reach it.
+    assertStringIncludes(r.error, "curl" in at ? "code 60" : "HTTP");
+    assertEquals([r.deletes, r.status], [1, undefined]);
+  }
+});
+
+Deno.test("delete stops at an outage before or after the wait", async () => {
+  const down = new Broken({ curl: 7 });
+  const list = "GET /nodes/pve/qemu";
+  const cases: Array<[Record<string, unknown>, string, number]> = [
+    [{ [list]: [{ data: [TPL] }, down] }, "code 7", 1], // to the end
+    [{ [list]: down }, "code 7", 0],
+    [{ "DELETE /nodes/pve/qemu/9200": down }, "code 7", 1],
+    [{ [TASK]: down }, "code 7", 1],
+  ];
+  for (const [routes, text, deletes] of cases) {
+    const r = await waitingDelete(routes);
+    assertStringIncludes(r.error, text);
+    assertEquals([r.deletes, r.status], [deletes, undefined]);
   }
 });
 

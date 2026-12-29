@@ -75,6 +75,11 @@ QEMU VM (and LXC) lifecycle: `lookup`, `start`, `stop`, `create`, `delete`,
   is already gone. Proxmox refuses to delete a template while a linked clone of
   it exists, before it removes anything. `waitForClonesSeconds` (default 0, at
   most 3600) tries again until the last clone is gone; it never deletes a clone.
+  Before each new attempt it checks that the number still belongs to the same
+  template (name, creation time and `vmgenid`), and fails if not. The run holds
+  the lock of its definition while it waits, and every other method of that
+  definition waits for it. So delete the clones through another definition, or
+  the wait blocks the delete that it waits for.
 - `convertToTemplate` — turn a stopped VM into a template. It does nothing for a
   template, and refuses a VM that is not stopped (it never stops one).
 - `shutdown` — shut a VM down cleanly (ACPI, or the guest agent when the VM has
