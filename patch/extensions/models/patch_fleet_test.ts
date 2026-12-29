@@ -2582,12 +2582,10 @@ Deno.test("safeOsUpdate: an auto VM with allowSafeOsUpdate and an idle updater i
       `${c.method} ${JSON.stringify(c.arguments ?? {})}`
     );
     const check = names.findIndex((n) => n.includes("@@UPDATER-BUSY"));
-    const snapshot = names.findIndex((n) => n.startsWith("createVmSnapshot"));
+    const snapshot = names.findIndex((n) => n.startsWith("snapshotVm "));
     assert(check >= 0, `no updater check in ${names.join(" | ")}`);
-    assert(
-      snapshot < 0 || check < snapshot,
-      "the check runs before the snapshot",
-    );
+    assert(snapshot >= 0, `no snapshot call in ${names.join(" | ")}`);
+    assert(check < snapshot, "the check runs before the snapshot");
   });
 });
 
