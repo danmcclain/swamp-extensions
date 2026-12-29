@@ -425,6 +425,37 @@ Deno.test("status report: no Retired section when every host is in the fleet", a
   assertEquals(res.json.retired, []);
 });
 
+Deno.test("status report: access records are not hosts, so they are never retired machines", async () => {
+  const res = await run(
+    [
+      inventory("web1"),
+      { name: "access-plan-web1", body: { host: "web1" } },
+      { name: "access-audit-web1", body: { host: "web1", findings: [] } },
+      {
+        name: "access-provision-web1-2026-12-29T00-16-27-658Z",
+        body: { host: "web1" },
+      },
+    ],
+    machines("web1"),
+  );
+  assertEquals(res.markdown.includes("Retired machines"), false);
+  assertEquals(res.json.retired, []);
+  assertEquals(res.markdown.includes("access-"), false);
+});
+
+Deno.test("status report: a host whose name starts with access- is still a node", async () => {
+  const res = await run(
+    [inventory("access-gw"), {
+      name: "access-plan-access-gw",
+      body: { host: "access-gw" },
+    }],
+    machines("access-gw"),
+  );
+  assertStringIncludes(res.markdown, "access-gw");
+  assertEquals(res.markdown.includes("No inventory yet"), false);
+  assertEquals(res.json.retired, []);
+});
+
 Deno.test("status report: node is never mistaken for node2", async () => {
   const res = await run(
     [

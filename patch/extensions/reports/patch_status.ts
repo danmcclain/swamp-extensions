@@ -170,9 +170,12 @@ export const report = {
           ? rec.host
           : null;
         owned.push({ host, rec, inventory: false });
-      } else {
+      } else if (typeof rec.scannedAt === "string") {
         owned.push({ host: rec._name, rec, inventory: true });
       }
+      // Any other record is not a host record. The access records (access-plan-,
+      // access-audit-, access-<action>-) have no scannedAt, which every inventory
+      // record has. Like the model's HOST_SPECS, the report does not count them.
     }
 
     // The current fleet. With no machines in the context, show every host rather
