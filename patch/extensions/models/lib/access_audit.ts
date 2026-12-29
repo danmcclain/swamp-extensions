@@ -484,6 +484,25 @@ printf '{"_kind":"patch-access-root-probe","account":%s,"groupsOfUser":[%s],"aut
 export type Severity = "critical" | "high" | "warning" | "info";
 export const USER_PROBE_VIAS = ["ssh", "root"] as const;
 export type UserProbeVia = typeof USER_PROBE_VIAS[number];
+/** The two probes: as the patch login (user) and as root (root). */
+export const PROBE_KINDS = ["user", "root"] as const;
+export type ProbeKind = typeof PROBE_KINDS[number];
+
+/** One login attempt: the parsed probe JSON (null when it did not run) and its error. */
+export interface LoginAttempt {
+  probe: unknown;
+  error: string | null;
+}
+
+/**
+ * True when an ssh login was refused at authentication: ssh's exit 255 with sshd's
+ * "Permission denied (<methods>)". A timeout, an unreachable host, a host key mismatch or
+ * a login that cannot be read is not a refusal: what would happen there is unknown.
+ */
+export function isAuthRefusal(error: string | null): boolean {
+  if (error === null) return false;
+  return /^exit 255:/.test(error) && /Permission denied \(/.test(error);
+}
 export interface Finding {
   id: string;
   severity: Severity;
@@ -508,6 +527,17 @@ export interface AuditInput {
   /** The parsed root probe JSON, or null when the probe did not run. */
   rootProbe: unknown;
   rootProbeError: string | null;
+  /**
+   * The logins that must be refused from where the audit runs (negative enforcement). A
+   * refusal at authentication passes (info refused-as-expected:<kind>); a login that works
+   * is refusal-not-enforced:<kind>; any other failure stays probe-failed.
+   */
+  expectRefused?: ProbeKind[];
+  /**
+   * With userProbeVia root and expectRefused user: the login over the access key, tried
+   * only to see that sshd refuses it. Its output is not used for the user checks.
+   */
+  keyLogin?: LoginAttempt;
   machine: {
     unsafe?: UnsafeT;
     trustRemote?: TrustRemoteT[];
@@ -711,6 +741,61 @@ function readProbe<T extends z.ZodType>(
     return null;
   }
   return parsed.data as z.infer<T>;
+}
+
+/**
+ * Judge a login that must be refused from where the audit runs. refused: sshd refused it at
+ * authentication (info refused-as-expected). accepted: it logged in, so the limit does not
+ * work (refusal-not-enforced: critical for root, high for the patch login). unknown: any
+ * other failure. When the attempt is also the probe (isProbe), readProbe then reports the
+ * unknown as probe-failed; a separate key login reports probe-failed:user-key here.
+ */
+function judgeRefusal(
+  which: ProbeKind,
+  attempt: LoginAttempt | null,
+  user: string,
+  isProbe: boolean,
+  add: Add,
+): "refused" | "accepted" | "unknown" {
+  const who = which === "root"
+    ? "the root login"
+    : `the ${user} login over the access key`;
+  if (attempt !== null && isAuthRefusal(attempt.error)) {
+    add(
+      `refused-as-expected:${which}`,
+      "info",
+      `${who} was refused from here, as expected: ${
+        /\S*Permission denied \([^)]*\)/.exec(attempt.error ?? "")?.[0] ??
+          "Permission denied"
+      }${
+        isProbe
+          ? `; the ${which} checks need an audit from a place that may log in`
+          : ""
+      }`,
+    );
+    return "refused";
+  }
+  if (attempt !== null && attempt.error === null && attempt.probe != null) {
+    add(
+      `refusal-not-enforced:${which}`,
+      which === "root" ? "critical" : "high",
+      `${who} logged in from here, but expectRefused says it must be refused`,
+    );
+    return "accepted";
+  }
+  if (!isProbe) {
+    const why = attempt === null
+      ? "it was not tried"
+      : attempt.error
+      ? clip(attempt.error)
+      : "it returned no output";
+    add(
+      "probe-failed:user-key",
+      "high",
+      `the login over the access key was not refused at authentication and gave no probe output, so whether it is refused is unknown: ${why}`,
+    );
+  }
+  return "unknown";
 }
 
 /** The low two octal digits are group and other: true when either can write. */
@@ -1018,16 +1103,47 @@ export async function evaluateAudit(i: AuditInput): Promise<AuditResult> {
     }
   }
 
+  const expect = new Set(i.expectRefused ?? []);
+  // The user probe over the key is the login to judge, except with userProbeVia root:
+  // then a separate login over the key (keyLogin) is judged, and the probe gives the facts.
+  const keyJudgedApart = expect.has("user") && i.userProbeVia === "root";
   // Not a pass by itself: the user probe below must still run and give its facts.
   if (i.userProbeVia === "root") {
     add(
       "user-probe-via-root",
       "info",
-      `the user probe ran as ${i.user} through the root login, not over the access key: whether sshd accepts the key from its from= source was not tested (the root probe checks the authorized_keys line)`,
+      keyJudgedApart
+        ? `the user probe ran as ${i.user} through the root login; the login over the access key was tried apart, to check that sshd refuses it from here`
+        : `the user probe ran as ${i.user} through the root login, not over the access key: whether sshd accepts the key from its from= source was not tested (the root probe checks the authorized_keys line)`,
     );
   }
-  const up = readProbe(UserProbe, "user", i.userProbe, i.userProbeError, add);
-  const rp = readProbe(RootProbe, "root", i.rootProbe, i.rootProbeError, add);
+  const userJudge = expect.has("user")
+    ? judgeRefusal(
+      "user",
+      keyJudgedApart
+        ? i.keyLogin ?? null
+        : { probe: i.userProbe, error: i.userProbeError },
+      i.user,
+      !keyJudgedApart,
+      add,
+    )
+    : "not-expected";
+  const rootJudge = expect.has("root")
+    ? judgeRefusal(
+      "root",
+      { probe: i.rootProbe, error: i.rootProbeError },
+      i.user,
+      true,
+      add,
+    )
+    : "not-expected";
+  // A probe that was refused as expected gave no facts, and that is not a failure.
+  const up = !keyJudgedApart && userJudge === "refused"
+    ? null
+    : readProbe(UserProbe, "user", i.userProbe, i.userProbeError, add);
+  const rp = rootJudge === "refused"
+    ? null
+    : readProbe(RootProbe, "root", i.rootProbe, i.rootProbeError, add);
   const digests = await expectedDigests(
     i.machine.autoUpdates ?? null,
     i.docker,

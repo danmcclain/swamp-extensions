@@ -21,6 +21,7 @@ import {
   type AuditInput,
   type AuditResult,
   evaluateAudit,
+  isAuthRefusal,
   rootProbeScript,
   USER_PROBE_EOF,
   userProbeAsLoginScript,
@@ -1811,4 +1812,161 @@ Deno.test("evaluateAudit: userProbeVia root keeps every user-probe finding", asy
 Deno.test("evaluateAudit: userProbeVia ssh adds no finding", async () => {
   const r = await evaluateAudit(input({ userProbeVia: "ssh" }));
   assertEquals(r.findings, []);
+});
+
+// Negative enforcement (expectRefused). The errors are the shape probeOutcome gives:
+// "exit <rc>: <stdout tail>; stderr: <stderr tail>", with no "<stdout tail>; " when stdout is empty.
+const PQ_WARNING =
+  '** WARNING: connection is not using a post-quantum key exchange algorithm. ** This session may be vulnerable to "store now, decrypt later" attacks.';
+const KEY_REFUSED =
+  `exit 255: stderr: ${PQ_WARNING} ${USER}@10.0.10.5: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).`;
+const ROOT_REFUSED =
+  "exit 255: stderr: dmc@178.156.198.77: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).";
+
+Deno.test("isAuthRefusal: only ssh's exit 255 with Permission denied is a refusal", () => {
+  assertEquals(isAuthRefusal(KEY_REFUSED), true);
+  assertEquals(isAuthRefusal(ROOT_REFUSED), true);
+  assertEquals(isAuthRefusal(null), false);
+  assertEquals(
+    isAuthRefusal(
+      "exit 255: stderr: ssh: connect to host web1 port 22: Operation timed out",
+    ),
+    false,
+  );
+  assertEquals(
+    isAuthRefusal("exit 255: stderr: Host key verification failed."),
+    false,
+  );
+  assertEquals(isAuthRefusal("exit 1: Permission denied (publickey)"), false);
+  assertEquals(
+    isAuthRefusal('provisionSshModel "infra-ssh" has no login for web1'),
+    false,
+  );
+});
+
+Deno.test("evaluateAudit: expectRefused root passes when the root login is refused", async () => {
+  const r = await evaluateAudit(input({
+    expectRefused: ["root"],
+    rootProbe: null,
+    rootProbeError: ROOT_REFUSED,
+  }));
+  expectFindings(r, "refused-as-expected:root info");
+  assertStringIncludes(
+    r.findings[0].message,
+    "Permission denied (publickey,gssapi-keyex,gssapi-with-mic)",
+  );
+  assertStringIncludes(r.findings[0].message, "the root checks need an audit");
+});
+
+Deno.test("evaluateAudit: expectRefused root that logs in is critical, and its facts are still checked", async () => {
+  const r = await evaluateAudit(input({ expectRefused: ["root"] }));
+  expectFindings(r, "refusal-not-enforced:root critical");
+});
+
+Deno.test("evaluateAudit: expectRefused root with a timeout stays probe-failed", async () => {
+  const r = await evaluateAudit(input({
+    expectRefused: ["root"],
+    rootProbe: null,
+    rootProbeError:
+      "exit 255: stderr: ssh: connect to host web1 port 22: Operation timed out",
+  }));
+  expectFindings(r, "probe-failed:root high");
+});
+
+Deno.test("evaluateAudit: expectRefused user over ssh passes on a refusal, and names the sshd reason, not the warning", async () => {
+  const r = await evaluateAudit(input({
+    expectRefused: ["user"],
+    userProbe: null,
+    userProbeError: KEY_REFUSED,
+  }));
+  expectFindings(r, "refused-as-expected:user info");
+  assertStringIncludes(r.findings[0].message, "Permission denied (publickey");
+  assertEquals(r.findings[0].message.includes("post-quantum"), false);
+});
+
+Deno.test("evaluateAudit: expectRefused user over ssh that logs in is high, and the user checks still run", async () => {
+  const r = await evaluateAudit(input({
+    expectRefused: ["user"],
+    userProbe: userFacts({ dockerRc: 0 }),
+  }));
+  expectFindings(
+    r,
+    "refusal-not-enforced:user high",
+    "docker-socket-access critical",
+  );
+});
+
+Deno.test("evaluateAudit: expectRefused user with userProbeVia root judges the key login apart and keeps the user checks", async () => {
+  const refused = await evaluateAudit(input({
+    userProbeVia: "root",
+    expectRefused: ["user"],
+    keyLogin: { probe: null, error: KEY_REFUSED },
+  }));
+  expectFindings(
+    refused,
+    "refused-as-expected:user info",
+    "user-probe-via-root info",
+  );
+  assertStringIncludes(
+    refused.findings.find((f) => f.id === "user-probe-via-root")!.message,
+    "tried apart",
+  );
+
+  const checks = await evaluateAudit(input({
+    userProbeVia: "root",
+    expectRefused: ["user"],
+    userProbe: userFacts({ sudoTrueRc: 0 }),
+    keyLogin: { probe: null, error: KEY_REFUSED },
+  }));
+  expectFindings(
+    checks,
+    "privilege-unrestricted critical",
+    "refused-as-expected:user info",
+    "user-probe-via-root info",
+  );
+});
+
+Deno.test("evaluateAudit: with userProbeVia root a key login that works or is unknown does not pass", async () => {
+  const accepted = await evaluateAudit(input({
+    userProbeVia: "root",
+    expectRefused: ["user"],
+    keyLogin: { probe: userFacts(), error: null },
+  }));
+  expectFindings(
+    accepted,
+    "refusal-not-enforced:user high",
+    "user-probe-via-root info",
+  );
+
+  const unknown = await evaluateAudit(input({
+    userProbeVia: "root",
+    expectRefused: ["user"],
+    keyLogin: {
+      probe: null,
+      error: "exit 255: stderr: Host key verification failed.",
+    },
+  }));
+  expectFindings(
+    unknown,
+    "probe-failed:user-key high",
+    "user-probe-via-root info",
+  );
+
+  const missing = await evaluateAudit(input({
+    userProbeVia: "root",
+    expectRefused: ["user"],
+  }));
+  expectFindings(
+    missing,
+    "probe-failed:user-key high",
+    "user-probe-via-root info",
+  );
+});
+
+Deno.test("evaluateAudit: without expectRefused a refusal is still probe-failed", async () => {
+  const r = await evaluateAudit(input({
+    rootProbe: null,
+    rootProbeError: ROOT_REFUSED,
+  }));
+  expectFindings(r, "probe-failed:root high");
 });

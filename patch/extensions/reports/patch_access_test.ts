@@ -378,6 +378,49 @@ Deno.test("access report: probe errors are shown under the host", async () => {
   assertEquals(res.markdown.includes("- User probe:"), false);
 });
 
+Deno.test("access report: a login refused as expectRefused says is listed apart, not as a probe error", async () => {
+  const denied = "exit 255: stderr: dmc@web1: Permission denied (publickey).";
+  const res = await run([
+    audit("web1", {
+      ok: true,
+      rootProbeError: denied,
+      findings: [{
+        id: "refused-as-expected:root",
+        severity: "info",
+        message: "the root login was refused from here, as expected",
+      }],
+    }),
+    audit("web2", {
+      ok: true,
+      keyLoginError: denied,
+      findings: [{
+        id: "refused-as-expected:user",
+        severity: "info",
+        message: "the login over the access key was refused, as expected",
+      }],
+    }),
+    audit("web3", {
+      ok: false,
+      keyLoginError: "exit 255: stderr: Host key verification failed.",
+      findings: [{
+        id: "probe-failed:user-key",
+        severity: "high",
+        message: "the refusal is unknown",
+      }],
+    }),
+  ], machines("web1", "web2", "web3"));
+  const section = (host: string) =>
+    res.markdown.split(/^## /m).find((s) => s.startsWith(host)) ?? "";
+  assertStringIncludes(section("web1"), "### Refused as expected");
+  assertStringIncludes(section("web1"), "- Root probe: exit 255");
+  assertEquals(section("web1").includes("### Probe errors"), false);
+  assertStringIncludes(section("web2"), "- Key login: exit 255");
+  assertEquals(section("web2").includes("### Probe errors"), false);
+  assertStringIncludes(section("web3"), "### Probe errors");
+  assertStringIncludes(section("web3"), "- Key login: exit 255");
+  assertEquals(section("web3").includes("### Refused as expected"), false);
+});
+
 Deno.test("access report: host-supplied text is escaped before it reaches Markdown", async () => {
   const hostile = "x|y\n# heading <script>";
   const sudoers = "swamp-patch ALL=(ALL) `NOPASSWD: ALL` *x* [y]";

@@ -8347,6 +8347,113 @@ Deno.test("auditAccess: userProbeVia defaults to ssh", () => {
   assertThrows(() => AUDIT_ARGS.parse({ userProbeVia: "laptop" }));
 });
 
+Deno.test("auditAccess: expectRefused defaults to none and takes only user and root", () => {
+  assertEquals(AUDIT_ARGS.parse({}).expectRefused, []);
+  assertEquals(
+    AUDIT_ARGS.parse({ expectRefused: ["user", "root"] }).expectRefused,
+    ["user", "root"],
+  );
+  assertThrows(() => AUDIT_ARGS.parse({ expectRefused: ["admin"] }));
+});
+
+Deno.test("auditAccess: expectRefused user with userProbeVia root also tries the key over sshModel; a refusal passes and is recorded", async () => {
+  const refused =
+    "** WARNING: connection is not using a post-quantum key exchange algorithm. swamp-patch@10.0.10.5: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).";
+  const env = {
+    ...auditEnv(sshDefinition("root", [{ name: "web1" }]), [{ host: "web1" }]),
+    // The 2nd script call is the login over the key: sshd refuses it.
+    FAKE_SWAMP_SCRIPT_2: JSON.stringify({
+      dataArtifacts: [{
+        attributes: {
+          host: "web1",
+          stdout: "",
+          exitCode: 255,
+          stderr: refused,
+        },
+      }],
+    }),
+  };
+  await withCallLog(env, async (calls) => {
+    const t = mkCtx({
+      sshModel: "ssh",
+      access: ACCESS,
+      machines: [{ host: "web1" }],
+    });
+    await model.methods.auditAccess.execute(
+      AUDIT_ARGS.parse({ userProbeVia: "root", expectRefused: ["user"] }),
+      t.ctx,
+    );
+
+    // The user probe as the login, the key login over sshModel, then the root probe.
+    const lines = await calls();
+    assertEquals(lines.length, 3);
+    assert(lines[0].startsWith("prov script "), lines[0]);
+    assert(lines[1].startsWith("ssh script "), lines[1]);
+    assert(!lines[1].includes("sudo:json"), lines[1]);
+    assert(lines[2].startsWith("prov script "), lines[2]);
+
+    const rec = auditOf(t, "web1");
+    assertEquals(rec.ok, true);
+    assertEquals(rec.expectRefused, ["user"]);
+    assertStringIncludes(rec.keyLoginError as string, "Permission denied");
+    // The fixture's sudoers file has no grants, so privilege-missing warnings come too.
+    const found = auditFindings(rec);
+    assert(found.includes("refused-as-expected:user info"), found.join());
+    assert(found.includes("user-probe-via-root info"), found.join());
+    assertEquals(
+      found.filter((f) => / (high|critical)$/.test(f)),
+      [],
+    );
+  });
+});
+
+Deno.test("auditAccess: expectRefused user with userProbeVia root fails the run when the key logs in", async () => {
+  await withCallLog(
+    auditEnv(sshDefinition("root", [{ name: "web1" }]), [{ host: "web1" }]),
+    async () => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        access: ACCESS,
+        machines: [{ host: "web1" }],
+      });
+      await assertRejects(
+        () =>
+          model.methods.auditAccess.execute(
+            AUDIT_ARGS.parse({ userProbeVia: "root", expectRefused: ["user"] }),
+            t.ctx,
+          ),
+        Error,
+        "web1: refusal-not-enforced:user",
+      );
+      assertEquals(auditOf(t, "web1").keyLoginError, null);
+    },
+  );
+});
+
+Deno.test("auditAccess: without expectRefused no key login is tried and the record says so", async () => {
+  await withCallLog(
+    auditEnv(sshDefinition("root", [{ name: "web1" }]), [{ host: "web1" }]),
+    async (calls) => {
+      const t = mkCtx({
+        sshModel: "ssh",
+        access: ACCESS,
+        machines: [{ host: "web1" }],
+      });
+      await model.methods.auditAccess.execute(
+        AUDIT_ARGS.parse({ userProbeVia: "root" }),
+        t.ctx,
+      );
+      assertEquals(
+        (await calls()).filter((l) => l.startsWith("ssh script ")).length,
+        0,
+      );
+      const rec = auditOf(t, "web1");
+      assertEquals(rec.expectRefused, []);
+      assertEquals(rec.keyLoginError, null);
+    },
+  );
+});
+
 Deno.test("auditAccess: a managed host whose sudoers file has no grants gives only the privilege-missing warnings, ok true, and no throw", async () => {
   await withCallLog(
     auditEnv(sshDefinition("root", [{ name: "web1" }]), [{ host: "web1" }]),

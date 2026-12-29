@@ -427,6 +427,32 @@ sshd: whether the key logs in from its `from=` source. The record carries
 still checks the `authorized_keys` line itself. A host without the account
 gives `probe-failed:user`, as before.
 
+**Negative enforcement (`expectRefused`).** Some logins must fail from where
+the audit runs: the key must be refused from a place that its `from=` does not
+name, and a patch runner (for example swamp serve) must have no root login.
+List them in `expectRefused` (`user`, `root`), and the audit checks the refusal
+in place of reporting a failed probe:
+
+```bash
+# From the laptop: the user checks run through root, and the key must be refused.
+swamp behavior run patch-fleet auditAccess \
+  --input userProbeVia=root --input 'expectRefused=["user"]'
+# On the patch runner: the patch login is checked, and root must be refused.
+swamp behavior run patch-fleet auditAccess --input 'expectRefused=["root"]'
+```
+
+| Result of the login | Finding | Severity |
+| ------------------- | ------- | -------- |
+| refused at authentication (ssh exit 255, `Permission denied (…)`) | `refused-as-expected:<kind>` | info: the run passes |
+| logged in | `refusal-not-enforced:<kind>` | high for `user`, critical for `root` |
+| any other failure (timeout, unreachable, host key, a login that cannot be read) | `probe-failed:<kind>` (`probe-failed:user-key` for the separate key login) | high: an unknown result does not pass |
+
+A refused probe gives no facts, so its checks do not run from there: run them
+from a place that may log in. With `userProbeVia: root`, `user` adds one login
+over the key through `sshModel`, only to see the refusal; the user checks still
+run through the root login. The record carries `expectRefused` and
+`keyLoginError`.
+
 **Sudo grants** are compared with what `provisionAccess` would write for that
 machine: the table entries for its policy, the docker helper, and the declared
 plug-in and privileged health-check commands. Any other line in our sudoers
@@ -440,10 +466,10 @@ that node model. A machine whose own check uses the model must have it.
 
 | Severity | Examples |
 | -------- | -------- |
-| critical | a sudo line beyond the required set (`privilege-extra`); `sudo -n true` succeeds (`privilege-unrestricted`); the login in `docker` / `wheel` / `sudo` / `lxd` / `disk` / `root`, or able to reach the docker socket; a writable key file or managed file; root accepts the key; the "patch login" is uid 0; the API token holds any other privilege, any other right on `/`, a propagated grant, or `Sys.Audit` on `/` with no `proxmox-cluster` check using it (`api-token-extra`) |
-| high | key missing; an extra or unrestricted key line; a password set; the account not created by `@dmc/patch`; a managed file that drifted; the login in `adm`; a `from=` range broader than /24 (IPv4) or /64 (IPv6); a probe that did not run or did not parse (the error gives ssh's reason); sudo grants without both `Defaults` lines; a sudo rule from another file or from LDAP / sssd (`privilege-foreign`; critical when it says `ALL`); a compose directory that a non-root account can change (`compose-writable`) or that cannot be read; the API token lacks a privilege a machine needs (`api-token-missing`), or its answer cannot be read (`api-token-unread`) |
+| critical | a sudo line beyond the required set (`privilege-extra`); `sudo -n true` succeeds (`privilege-unrestricted`); the login in `docker` / `wheel` / `sudo` / `lxd` / `disk` / `root`, or able to reach the docker socket; a writable key file or managed file; root accepts the key; the "patch login" is uid 0; the API token holds any other privilege, any other right on `/`, a propagated grant, or `Sys.Audit` on `/` with no `proxmox-cluster` check using it (`api-token-extra`); a root login that `expectRefused` says must be refused (`refusal-not-enforced:root`) |
+| high | key missing; an extra or unrestricted key line; a password set; the account not created by `@dmc/patch`; a managed file that drifted; the login in `adm`; a `from=` range broader than /24 (IPv4) or /64 (IPv6); a probe that did not run or did not parse (the error gives ssh's reason); a key login that `expectRefused` says must be refused (`refusal-not-enforced:user`); sudo grants without both `Defaults` lines; a sudo rule from another file or from LDAP / sssd (`privilege-foreign`; critical when it says `ALL`); a compose directory that a non-root account can change (`compose-writable`) or that cannot be read; the API token lacks a privilege a machine needs (`api-token-missing`), or its answer cannot be read (`api-token-unread`) |
 | warning | a required sudo entry missing (`privilege-missing`, naming what cannot run); the docker helper or inventory producer missing; cache refresh off; cache older than 48 h; host auto-install on a `managed` machine (`auto-install-conflict`), off on an `auto` machine, or with the wrong scope; a compose directory missing; an overdue acceptance record |
-| info | other users in root-equivalent groups; a stale acceptance record |
+| info | other users in root-equivalent groups; a stale acceptance record; a login refused as `expectRefused` says (`refused-as-expected`) |
 
 `failOn` (default `high`) makes the run fail when a host has a finding at or
 above that level — including a host that could not be probed, so an unknown
@@ -1362,7 +1388,7 @@ methods: {
 | `renderAccess` | Write the access plan per machine (the restricted key line, the provision script and its hash). Contacts no host. See [Secure patching](#secure-patching-restricted-access). |
 | `provisionAccess` | Install the patch login on the selected machines through `access.provisionSshModel`. **A bare run is a dry run.** One script call per distinct script; refusals and failures are recorded per host and fail the run. |
 | `revokeAccess` | Remove the patch login and everything `provisionAccess` installed. **A bare run is a dry run.** Never deletes an account it did not create. |
-| `auditAccess` | Read-only audit of the patch login on each host (as the login and as root); writes one `accessAudit` record per host and fails at `failOn` (default `high`). |
+| `auditAccess` | Read-only audit of the patch login on each host (as the login and as root); writes one `accessAudit` record per host and fails at `failOn` (default `high`). `expectRefused` turns a login that must be refused from here into a check that passes on the refusal. |
 | `clearRetired` | Delete the stored records of **retired machines** (hosts with records that are no longer in `globalArguments.machines`). **A bare run is a preview** (`dryRun` defaults to `true`). See [Retired machines and `clearRetired`](#retired-machines-and-clearretired). |
 
 ### `safeOsUpdate` in detail

@@ -38,6 +38,8 @@ interface Audit {
   acceptedRisks: AcceptedRisk[];
   userProbeError?: string | null;
   rootProbeError?: string | null;
+  /** With userProbeVia root and expectRefused user: the error of the login over the key. */
+  keyLoginError?: string | null;
 }
 
 /** One accessRun record: named `access-<action>-<host>-<ts>`. */
@@ -333,12 +335,44 @@ export const report = {
         );
       }
 
-      const probeErrors = [
-        a.userProbeError ? `- User probe: ${mdCell(a.userProbeError)}` : null,
-        a.rootProbeError ? `- Root probe: ${mdCell(a.rootProbeError)}` : null,
-      ].filter((l): l is string => l !== null);
+      // A login that expectRefused says must be refused, and was, is not an error: the
+      // audit records refused-as-expected:<kind> for it.
+      const refusedOk = (kind: "user" | "root"): boolean =>
+        (a.findings ?? []).some((f) => f.id === `refused-as-expected:${kind}`);
+      const keyApart = typeof a.keyLoginError === "string";
+      const entries: Array<
+        { label: string; error: string; expected: boolean }
+      > = [];
+      if (a.userProbeError) {
+        entries.push({
+          label: "User probe",
+          error: a.userProbeError,
+          expected: !keyApart && refusedOk("user"),
+        });
+      }
+      if (keyApart) {
+        entries.push({
+          label: "Key login",
+          error: a.keyLoginError as string,
+          expected: refusedOk("user"),
+        });
+      }
+      if (a.rootProbeError) {
+        entries.push({
+          label: "Root probe",
+          error: a.rootProbeError,
+          expected: refusedOk("root"),
+        });
+      }
+      const probeErrors = entries.filter((e) => !e.expected)
+        .map((e) => `- ${e.label}: ${mdCell(e.error)}`);
+      const refused = entries.filter((e) => e.expected)
+        .map((e) => `- ${e.label}: ${mdCell(e.error)}`);
       if (probeErrors.length > 0) {
         lines.push("### Probe errors", "", ...probeErrors, "");
+      }
+      if (refused.length > 0) {
+        lines.push("### Refused as expected", "", ...refused, "");
       }
 
       lines.push(

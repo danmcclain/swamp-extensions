@@ -46,12 +46,18 @@ import {
 import type { PrivCommand } from "./lib/access_sudoers.ts";
 import {
   evaluateAudit,
+  PROBE_KINDS,
   rootProbeScript,
   USER_PROBE_VIAS,
   userProbeAsLoginScript,
   userProbeScript,
 } from "./lib/access_audit.ts";
-import type { Finding, Severity, UserProbeVia } from "./lib/access_audit.ts";
+import type {
+  Finding,
+  ProbeKind,
+  Severity,
+  UserProbeVia,
+} from "./lib/access_audit.ts";
 import {
   capabilitiesFor,
   effectivePolicy,
@@ -1235,6 +1241,12 @@ const AccessAudit = z.object({
   rootProbeError: z.string().nullable(),
   userProbeVia: z.enum(USER_PROBE_VIAS).default("ssh").describe(
     "How the user probe reached the host: ssh (over the access key) or root (as the patch login through the root login; sshd's acceptance of the key was not tested)",
+  ),
+  expectRefused: z.array(z.enum(PROBE_KINDS)).default([]).describe(
+    "The logins that had to be refused from where the audit ran (auditAccess expectRefused)",
+  ),
+  keyLoginError: z.string().nullable().default(null).describe(
+    "With userProbeVia root and expectRefused user: the error of the login over the access key (a refusal is the expected one)",
   ),
   pluginGrants: z.array(z.string()).default([]).describe(
     "The sudoers text of the commands the machine's plugged models declare (privileges), with @name@ where each path goes: part of the expected grants",
@@ -7644,18 +7656,30 @@ export const model = {
         userProbeVia: z.enum(USER_PROBE_VIAS).default("ssh").describe(
           "How the user probe reaches each host: ssh (default) logs in with the access key through sshModel; root runs the same read-only probe as the patch login through access.provisionSshModel (runuser, or su). Use root when the audit runs from a place the key's from= does not allow (for example a laptop, when from= names the patch runner only). root records the info finding user-probe-via-root: sshd's acceptance of the key from its from= source is not tested, but every other check runs",
         ),
+        expectRefused: z.array(z.enum(PROBE_KINDS)).default([]).describe(
+          "Negative enforcement: the logins that must be refused from where the audit runs. " +
+            "user: the access key (its from= must not allow this place); root: the root login " +
+            "(for example on a patch runner that must have no admin path). A refusal at " +
+            "authentication (ssh exit 255, Permission denied) passes with the info finding " +
+            "refused-as-expected:<kind>. A login that works is refusal-not-enforced:<kind> " +
+            "(high; critical for root). Any other failure stays probe-failed (high). With " +
+            "userProbeVia root, user also tries the key over sshModel, only to see the " +
+            "refusal; the user checks still run through the root login",
+        ),
       }),
       execute: async (
         args: {
           hosts?: string[];
           failOn?: z.infer<typeof FailOn>;
           userProbeVia?: UserProbeVia;
+          expectRefused?: ProbeKind[];
         },
         context: Ctx,
       ) => {
         // An unknown state must not pass: probe-failed / probe-invalid are high.
         const failOn = args.failOn ?? "high";
         const userProbeVia = args.userProbeVia ?? "ssh";
+        const expectRefused = [...new Set(args.expectRefused ?? [])];
         const { access, targets } = accessTargets(
           context.globalArgs,
           args.hosts,
@@ -7693,6 +7717,12 @@ export const model = {
         const userProbes = userProbeVia === "root"
           ? await runUserProbeAsLogin(context, access, hosts)
           : await runUserProbe(sshModel, hosts, swamp);
+        // Negative enforcement of the key with the user probe through root: the login over
+        // the key is tried apart, only to see that sshd refuses it from here.
+        const keyLogins =
+          userProbeVia === "root" && expectRefused.includes("user")
+            ? await runUserProbe(sshModel, hosts, swamp)
+            : null;
         const rootProbes = await runRootProbe(context, access, hosts);
         // The API tokens each machine uses (snapshots, proxmox-cluster checks), read once
         // per node model. Sys.Audit on / is judged against the whole fleet's checks.
@@ -7730,6 +7760,8 @@ export const model = {
             userProbeVia,
             rootProbe: root.probe,
             rootProbeError: root.error,
+            expectRefused,
+            keyLogin: keyLogins?.get(host),
             machine: {
               unsafe: machine.unsafe,
               trustRemote: machine.trustRemote,
@@ -7760,6 +7792,8 @@ export const model = {
               userProbeError: user.error,
               rootProbeError: root.error,
               userProbeVia,
+              expectRefused,
+              keyLoginError: keyLogins?.get(host)?.error ?? null,
               pluginGrants: plugins.commands.map(sudoersTemplate),
             }),
           );
