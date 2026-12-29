@@ -136,8 +136,22 @@ only the `claude` process of the `review` step gets it, as
 `swamp extension install` once in a new checkout. When the token expires, make
 a new one with `claude setup-token` and replace it in the item.
 
-In the checkout where you ran it, swamp keeps the last 50 reviews of an
-extension, passed or not, with their findings, time and cost:
+swamp keeps the last 50 reviews of an extension, passed or not, with their
+findings, time and cost. Without more setup, that data stays in the checkout
+where the review ran. To share it between checkouts and machines, keep it in an
+S3 bucket: set `SWAMP_DATASTORE` in a `mise.local.toml` in the root of the
+checkout, which git does not track (add it to `.git/info/exclude`):
+
+```toml
+[env]
+SWAMP_DATASTORE = '@swamp/s3-datastore:{"bucket":"<bucket>","prefix":"swamp-extensions","region":"us-east-1"}'
+```
+
+Run `mise trust` once in each checkout that has the file. A worktree outside
+the root needs its own copy. The lockfile pins `@swamp/s3-datastore`, so
+`swamp extension install` gets it. One machine writes at a time. Nothing in this
+repository names the bucket, and the extension folders have their own
+`.swamp.yaml`, with no datastore, so what you publish never names it either.
 
 ```bash
 swamp data query 'modelName == "release-review-forgejo" && name == "review"' --select content

@@ -14,5 +14,33 @@
     "filesChecksum": "13a823c2857f7920f9a5a91f8c5bc21c3ce7f489c8322442f6cdbdd62a1b4012",
     "serverUrl": "https://swamp-club.com",
     "publishedChannel": "stable"
+  },
+  "@swamp/s3-datastore": {
+    "version": "2026.12.24.1",
+    "pulledAt": "2026-12-29T22:19:11.162Z",
+    "files": [
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/atomic_write.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/aws_credentials.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/interfaces.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/path_containment.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_cache_sync.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_client.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_control_plane.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_format_guard.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_lock.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_replica_paths.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_storage.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/s3_verifier.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/_lib/tracing.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/datastores/s3.ts",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/dependency-audit.json",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/files/LICENSE.txt",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/files/README.md",
+      ".swamp/pulled-extensions/@swamp/s3-datastore/manifest.yaml"
+    ],
+    "checksum": "be16fb56369d3dfe2da2202077bbf88390ed933199674eb709637d8968668a5c",
+    "filesChecksum": "b6c775661df53f7bd5da0c4cbe14718d0a881e4eae73e7540b5cf2315eb53738",
+    "serverUrl": "https://swamp-club.com",
+    "publishedChannel": "stable"
   }
 }
