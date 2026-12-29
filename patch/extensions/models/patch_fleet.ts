@@ -1971,16 +1971,23 @@ export const HOST_UPDATER_UNITS = [
 ] as const;
 
 /** Reads, without privilege, whether the host's own updater runs now. Prints one marker
- *  line: `@@UPDATER-BUSY:running` (a unit is active, activating, deactivating or
- *  reloading: a oneshot updater is `activating` while it runs), `idle`, or `unknown`
- *  (no systemctl). */
+ *  line: `@@UPDATER-BUSY:running` (a unit is active, activating, deactivating, reloading
+ *  or refreshing: a oneshot updater is `activating` while it runs), `idle` (every unit
+ *  is inactive or failed), or `unknown`. It is `unknown` when there is no systemctl,
+ *  when systemctl fails (it cannot reach systemd), when it prints a state for not every
+ *  unit, or a state that is not in these lists: idle needs a state read for each unit. */
 export const HOST_UPDATER_CHECK_CMD =
-  "command -v systemctl >/dev/null 2>&1 || { echo @@UPDATER-BUSY:unknown; exit 0; }; " +
-  `s=" $(systemctl show -p ActiveState --value ${
+  "u() { echo @@UPDATER-BUSY:unknown; exit 0; }; " +
+  "command -v systemctl >/dev/null 2>&1 || u; " +
+  `o=$(systemctl show -p ActiveState --value ${
     HOST_UPDATER_UNITS.join(" ")
-  } 2>/dev/null | tr '\\n' ' ') "; ` +
-  'case "$s" in *" active "*|*" activating "*|*" deactivating "*|*" reloading "*) ' +
-  "echo @@UPDATER-BUSY:running ;; *) echo @@UPDATER-BUSY:idle ;; esac";
+  } 2>/dev/null) || u; ` +
+  // Word splitting drops the blank lines that systemctl prints between the units.
+  `set -- $o; [ $# -eq ${HOST_UPDATER_UNITS.length} ] || u; busy=0; ` +
+  "for x; do case $x in " +
+  "active|activating|deactivating|reloading|refreshing) busy=1 ;; " +
+  "inactive|failed) ;; *) u ;; esac; done; " +
+  '[ "$busy" = 1 ] && echo @@UPDATER-BUSY:running || echo @@UPDATER-BUSY:idle';
 
 /** The state HOST_UPDATER_CHECK_CMD printed; "unknown" when there is no marker. */
 export function hostUpdaterState(out: string): "running" | "idle" | "unknown" {

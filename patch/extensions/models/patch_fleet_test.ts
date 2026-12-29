@@ -2637,14 +2637,16 @@ Deno.test("safeOsUpdate: a managed machine does not run the updater check", asyn
   });
 });
 
-Deno.test("HOST_UPDATER_CHECK_CMD: a oneshot updater that is activating counts as running", async () => {
+Deno.test("HOST_UPDATER_CHECK_CMD: activating counts as running; idle needs a state for every unit", async () => {
   // Run the real command with a fake systemctl that prints the given states.
   const dir = await Deno.makeTempDir();
   try {
-    const run = async (states: string[]) => {
+    const run = async (states: string[], exit = 0) => {
       await Deno.writeTextFile(
         `${dir}/systemctl`,
-        `#!/bin/sh\nprintf '%s\\n' ${states.map((s) => `'${s}'`).join(" ")}\n`,
+        `#!/bin/sh\nprintf '%s\\n' ${
+          states.map((s) => `'${s}'`).join(" ")
+        }\nexit ${exit}\n`,
       );
       await Deno.chmod(`${dir}/systemctl`, 0o755);
       const out = await new Deno.Command("sh", {
@@ -2653,11 +2655,23 @@ Deno.test("HOST_UPDATER_CHECK_CMD: a oneshot updater that is activating counts a
       }).output();
       return fleet.hostUpdaterState(new TextDecoder().decode(out.stdout));
     };
-    assertEquals(await run(["inactive", "inactive", "inactive"]), "idle");
-    assertEquals(await run(["inactive", "activating", "inactive"]), "running");
-    assertEquals(await run(["active", "inactive"]), "running");
-    assertEquals(await run(["deactivating"]), "running");
-    assertEquals(await run(["failed", "inactive"]), "idle");
+    // One state for each unit, with the blank lines systemctl prints between them.
+    const each = (...s: string[]) => {
+      const all = [...s];
+      while (all.length < fleet.HOST_UPDATER_UNITS.length) all.push("inactive");
+      return all.flatMap((x, i) => i ? ["", x] : [x]);
+    };
+    assertEquals(await run(each()), "idle");
+    assertEquals(await run(each("inactive", "activating")), "running");
+    assertEquals(await run(each("active")), "running");
+    assertEquals(await run(each("deactivating")), "running");
+    assertEquals(await run(each("failed")), "idle");
+    // idle only when a state was read for every unit.
+    assertEquals(await run(each(), 1), "unknown");
+    assertEquals(await run([], 1), "unknown");
+    assertEquals(await run([]), "unknown");
+    assertEquals(await run(["inactive", "inactive"]), "unknown");
+    assertEquals(await run(each("weird")), "unknown");
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

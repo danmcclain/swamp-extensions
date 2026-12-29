@@ -321,7 +321,8 @@ error on a machine whose effective policy is not `auto`, or whose effective
 On such a machine, `safeOsUpdate` first asks systemd, without privilege, if the
 host's own updater runs now (`dnf-automatic`, `dnf-automatic-install`,
 `dnf5-automatic`, `apt-daily`, `apt-daily-upgrade`). While one of them runs, or
-when the answer cannot be read, it refuses before the snapshot and changes
+when the answer cannot be read (no systemctl, systemctl fails, or it gives no
+known state for each unit), it refuses before the snapshot and changes
 nothing: a snapshot then could catch a half-done package transaction, and a
 rollback would restore it. Run it again later. The check does not hold the
 package lock, so an updater that starts after the check can still meet the
