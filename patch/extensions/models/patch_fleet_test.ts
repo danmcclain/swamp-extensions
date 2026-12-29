@@ -6512,10 +6512,16 @@ Deno.test("collector: sudo only for the two granted dnf checks, and never refres
 async function runDnf(
   dnf: string,
   sudo = "exit 1",
+  stat?: string,
 ): Promise<{ out: string; err: string; sudoLog: string }> {
   const dir = await Deno.makeTempDir();
   try {
     await Deno.writeTextFile(`${dir}/dnf`, `#!/bin/sh\n${dnf}\n`);
+    // An optional fake stat (a sh body) gives the cache files their mtimes.
+    if (stat !== undefined) {
+      await Deno.writeTextFile(`${dir}/stat`, `#!/bin/sh\n${stat}\n`);
+      await Deno.chmod(`${dir}/stat`, 0o755);
+    }
     // The collector sends sudo's output to /dev/null, so the fake logs each call to a file.
     await Deno.writeTextFile(
       `${dir}/sudo`,
@@ -6574,6 +6580,38 @@ Deno.test("collector (dnf): no updates (rc 0) is 0, not null", async () => {
   assertStringIncludes(r.out, "U=0 S=0 C=0");
 });
 
+Deno.test("collector (dnf): the cache age comes from last_makecache when repomd.xml is older", async () => {
+  // dnf keeps the mirror's publish time on repomd.xml, so after a refresh with no new
+  // metadata the file is days old. last_makecache holds the time of the refresh.
+  const r = await runDnf(
+    "exit 0",
+    "exit 1",
+    [
+      "now=$(date +%s)",
+      'for f in "$@"; do',
+      '  case "$f" in',
+      "    /var/cache/dnf/last_makecache) echo $((now - 2 * 3600)) ;;",
+      "    *repomd.xml) echo $((now - 120 * 3600)) ;;",
+      "  esac",
+      "done",
+    ].join("\n"),
+  );
+  assertStringIncludes(r.out, "C=0 A=2 ");
+});
+
+Deno.test("collector (dnf): with no last_makecache the newest repomd.xml gives the cache age", async () => {
+  const r = await runDnf(
+    "exit 0",
+    "exit 1",
+    [
+      "now=$(date +%s)",
+      'for f in "$@"; do',
+      '  case "$f" in *repomd.xml) echo $((now - 50 * 3600)) ;; esac',
+      "done",
+    ].join("\n"),
+  );
+  assertStringIncludes(r.out, "C=0 A=50 ");
+});
 /** A fake sudo that grants both dnf checks and answers them as root's dnf would. */
 const SUDO_GRANTS_CHECKS = `case "$*" in
   "-n -l "*" -q -C check-update"|"-n -l "*" -q -C check-update --security") exit 0 ;;

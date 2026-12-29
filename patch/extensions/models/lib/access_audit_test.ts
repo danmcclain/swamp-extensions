@@ -908,6 +908,15 @@ Deno.test("evaluateAudit: a package cache with no refresh timer gives cache-refr
   expectFindings(r, "cache-refresh-off warning");
 });
 
+Deno.test("root probe: the dnf cache age also reads last_makecache", () => {
+  // dnf keeps the mirror's publish time on repomd.xml; last_makecache holds the
+  // time of the last refresh, so a refresh with no new metadata is not stale.
+  const dnfLine = rootProbeScript(USER, KEY).split("\n").find((l) =>
+    l.trimStart().startsWith("dnf) newest=")
+  );
+  assertStringIncludes(dnfLine ?? "", "/var/cache/dnf/last_makecache");
+});
+
 Deno.test("evaluateAudit: a cache older than 48 hours gives cache-stale", async () => {
   const stale = await evaluateAudit(input({
     rootProbe: rootFacts({

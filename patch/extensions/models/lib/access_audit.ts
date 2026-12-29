@@ -358,7 +358,7 @@ esac
 newest=""
 case "$family" in
   pve | apt) newest="$(newest_mtime /var/lib/apt/lists/*Release)" ;;
-  dnf) newest="$(newest_mtime /var/cache/dnf/*/repodata/repomd.xml /var/cache/libdnf5/*/repodata/repomd.xml)" ;;
+  dnf) newest="$(newest_mtime /var/cache/dnf/last_makecache /var/cache/dnf/*/repodata/repomd.xml /var/cache/libdnf5/*/repodata/repomd.xml)" ;;
   apk) newest="$(newest_mtime /var/cache/apk/APKINDEX.*.tar.gz)" ;;
 esac
 age_json=null

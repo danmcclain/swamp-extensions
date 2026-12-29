@@ -291,7 +291,7 @@ export const COLLECTOR_SCRIPT: string = [
   '    security="null"; log "dnf check-update --security failed (rc $rc)"',
   "  fi",
   '  if [ "$dnf_user_cache" = "1" ]; then cache_age=0; else',
-  '    set_cache_age "$(newest_mtime /var/cache/dnf/*/repodata/repomd.xml /var/cache/libdnf5/*/repodata/repomd.xml)"',
+  '    set_cache_age "$(newest_mtime /var/cache/dnf/last_makecache /var/cache/dnf/*/repodata/repomd.xml /var/cache/libdnf5/*/repodata/repomd.xml)"',
   "  fi",
   "  total=\"$(rpm -qa 2>/dev/null | wc -l | tr -d ' ')\"",
   '  [ -z "$updates" ] && updates=0',
