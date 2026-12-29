@@ -40,3 +40,12 @@ schema of the CLI (commands, options, arguments) intended for agent
 consumption, run `swamp help [<command>...]` — e.g. `swamp help` returns
 the full tree, and `swamp help model method run` scopes to a subtree.
 <!-- END swamp managed section -->
+
+# Releases
+
+**Releases go through the merge.** Never run `swamp extension push` or make a
+release tag by hand: merging a pull request that raises an extension's version
+publishes and tags it. Before you release an extension, read "Publishing" in
+`README.md`: raise the version, add the changelog entry, commit, run the
+`review-release` workflow, then push `reviews` and your branch (each push needs
+dmc's go). Never run the `accept` method without dmc's own words for the reason.
