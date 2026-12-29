@@ -261,7 +261,7 @@ same table, so what runs is what is allowed.
 
 | Entry | Granted when | Command |
 | ----- | ------------ | ------- |
-| OS upgrade | `osUpdatePolicy: managed` and `os` on | `apt-get update -qq`, `env DEBIAN_FRONTEND=noninteractive apt-get -y upgrade` / `full-upgrade`; `dnf -y upgrade`; `apk upgrade`; `pacman -Syu --noconfirm` (the families the host has) |
+| OS upgrade | `os` on, and `osUpdatePolicy: managed` or `auto` with `allowSafeOsUpdate: true` | `apt-get update -qq`, `env DEBIAN_FRONTEND=noninteractive apt-get -y upgrade` / `full-upgrade`; `dnf -y upgrade`; `apk upgrade`; `pacman -Syu --noconfirm` (the families the host has) |
 | OS update check (dnf) | `os` on, no `osUpdater`, and the login gets another entry here (an upgrade, a reboot or the docker helper) | `dnf -q -C check-update`; `dnf -q -C check-update --security` |
 | Reboot | every policy except `scan-only` | `systemd-run --on-active=3 --timer-property=AccuracySec=100ms systemctl reboot` |
 | Docker helper | the machine has `docker` | `swamp-patch-docker` (subcommands `ps`, `inspect`, `update`, `restore`, `prune`) |
