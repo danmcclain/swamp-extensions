@@ -316,7 +316,9 @@ healthy. The host keeps its daily security updates. Re-run `provisionAccess`
 after you set it: the login then gets the upgrade commands, and the audit
 reports them as `privilege-missing` until then. The field is a configuration
 error on a machine whose effective policy is not `auto`, or whose effective
-`osAutoScope` is `all` (the host's updater then installs every update itself).
+`osAutoScope` is `all` (the host's updater then installs every update itself),
+or that has an `osUpdater` model (only the built-in OS layer checks the host's
+updater before the snapshot).
 
 On such a machine, `safeOsUpdate` first asks systemd, without privilege, if the
 host's own updater runs now (`dnf-automatic`, `dnf-automatic-install`,

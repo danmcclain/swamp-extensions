@@ -148,6 +148,11 @@ export function effectivePolicy(
       }. allowSafeOsUpdate applies only when the policy is auto (managed already allows safeOsUpdate): remove allowSafeOsUpdate, or set osUpdatePolicy: auto`,
     );
   }
+  if (m.allowSafeOsUpdate === true && m.osUpdater != null) {
+    throw new Error(
+      `${host}: allowSafeOsUpdate is true, but the machine has an osUpdater model. The host's own updater still runs there, and only the built-in OS layer checks it before the snapshot: remove allowSafeOsUpdate, or the osUpdater`,
+    );
+  }
   if (policy !== "auto") return { policy, autoScope: null };
   const scopeInherited = m.osAutoScope === undefined;
   const scope = m.osAutoScope ?? g.osAutoScope ?? "security";

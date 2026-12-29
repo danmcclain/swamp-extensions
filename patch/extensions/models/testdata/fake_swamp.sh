@@ -18,7 +18,7 @@
 #       command with "Config.Image"       prints FAKE_SWAMP_INSPECT_1, then _2
 #       command with "dpkg-query"         prints FAKE_SWAMP_PKGS_1, then _2
 #       the host updater check ("@@UPDATER-BUSY")  prints FAKE_SWAMP_UPDATER (each call), else
-#                                 FAKE_SWAMP_UPDATER_1, then _2, else FAKE_SWAMP_EXEC
+#                                 FAKE_SWAMP_UPDATER_1, then _2 (exit FAKE_SWAMP_UPDATER_RC_2), else FAKE_SWAMP_EXEC
 #       helper pull, or a command with "@@PULLED"  prints FAKE_SWAMP_PULLED, exit FAKE_SWAMP_PULL_RC (0)
 #   model method run M listVmSnapshots ...  prints FAKE_SWAMP_VMSNAPS, exit FAKE_SWAMP_VMSNAPS_RC (0)
 #   model method run M listGuests ...       prints FAKE_SWAMP_GUESTS, exit FAKE_SWAMP_GUESTS_RC (0)
@@ -155,7 +155,12 @@ if [ "$1" = "model" ] && [ "$2" = "method" ] && [ "$3" = "run" ]; then
         # then _2; else the exec output.
         *"@@UPDATER-BUSY"*)
           if [ -n "${FAKE_SWAMP_UPDATER+x}" ]; then printf '%s\n' "$FAKE_SWAMP_UPDATER"
-          elif [ -n "${FAKE_SWAMP_UPDATER_1+x}" ]; then seq_out UPDATER
+          elif [ -n "${FAKE_SWAMP_UPDATER_1+x}" ]; then
+            # The 2nd call exits FAKE_SWAMP_UPDATER_RC_2 (0) when it is set: a failed call.
+            if [ -e "${state_dir%/}/fake-swamp-${FAKE_SWAMP_STATE:-none}-UPDATER" ]; then
+              seq_out UPDATER; exit "${FAKE_SWAMP_UPDATER_RC_2:-0}"
+            fi
+            seq_out UPDATER
           else printf '%s\n' "${FAKE_SWAMP_EXEC-}"; fi
           ;;
         *) printf '%s\n' "${FAKE_SWAMP_EXEC-}" ;;

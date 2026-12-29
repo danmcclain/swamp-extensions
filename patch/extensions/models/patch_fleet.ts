@@ -822,6 +822,14 @@ const Machine = z.object({
           "allowSafeOsUpdate applies only with osAutoScope security, but this machine sets osAutoScope: all",
       });
     }
+    if (m.osUpdater) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["allowSafeOsUpdate"],
+        message:
+          "allowSafeOsUpdate cannot be used with an osUpdater model: the host's own updater still runs, and only the built-in OS layer checks it before the snapshot",
+      });
+    }
   }
 });
 
@@ -1978,14 +1986,16 @@ export const HOST_UPDATER_UNITS = [
  *  InactiveExitTimestampMonotonic, which changes each time the unit starts (0 when it
  *  never started). It is `unknown` when there is no systemctl, when systemctl fails (it
  *  cannot reach systemd), or when it does not give a known state and a start time for
- *  each unit. */
+ *  each unit. The start times are read before the states: a unit that starts between
+ *  the two reads then shows as running (or, when it has already finished, its start
+ *  time differs at the next check), never as idle with its new start time. */
 export const HOST_UPDATER_CHECK_CMD = (() => {
   const units = HOST_UPDATER_UNITS.join(" ");
   const n = HOST_UPDATER_UNITS.length;
   return "u() { echo @@UPDATER-BUSY:unknown; exit 0; }; " +
     "command -v systemctl >/dev/null 2>&1 || u; " +
-    `o=$(systemctl show -p ActiveState --value ${units} 2>/dev/null) || u; ` +
     `r=$(systemctl show -p InactiveExitTimestampMonotonic --value ${units} 2>/dev/null) || u; ` +
+    `o=$(systemctl show -p ActiveState --value ${units} 2>/dev/null) || u; ` +
     // Word splitting drops the blank lines that systemctl prints between the units.
     `set -- $r; [ $# -eq ${n} ] || u; ` +
     "for x; do case $x in ''|*[!0-9]*) u ;; esac; done; runs=$*; " +
@@ -6552,9 +6562,10 @@ export const model = {
         // An auto machine (allowSafeOsUpdate) also runs its own updater. While it runs, a
         // snapshot would catch a half-done package transaction (and a rollback would restore
         // it), and the upgrade would wait for or fail on the package lock. So refuse, before
-        // any change, unless the host says its updater is idle. A plugged osUpdater owns the
-        // OS layer, so it is not asked. The start times it gives are checked again after
-        // the snapshot (below).
+        // any change, unless the host says its updater is idle. allowSafeOsUpdate with an
+        // osUpdater model is a configuration error (effectivePolicy), so every auto machine
+        // that gets here uses the built-in OS layer and is checked. The start times it gives
+        // are checked again after the snapshot (below).
         let updaterRuns: string | null = null;
         if (
           !os.model &&
@@ -6590,8 +6601,11 @@ export const model = {
           // snapshot must never be rolled back to, so delete it and change nothing. The
           // snapshot is not recorded yet, so pruneSnapshots would never find it.
           if (updaterRuns !== null) {
-            const again = hostUpdaterCheck(
-              (await transport.exec(HOST_UPDATER_CHECK_CMD, 30)).out,
+            // A failed call (ssh drops, a timeout) is unknown too: the snapshot must still
+            // be deleted, or it stays on the hypervisor with no record.
+            const again = await transport.exec(HOST_UPDATER_CHECK_CMD, 30).then(
+              (r) => hostUpdaterCheck(r.out),
+              () => ({ state: "unknown" as const, runs: null }),
             );
             if (again.state !== "idle" || again.runs !== updaterRuns) {
               const deleted = await snapper.delete(snap);

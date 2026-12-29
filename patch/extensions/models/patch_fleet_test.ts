@@ -2598,20 +2598,32 @@ Deno.test("safeOsUpdate: an auto VM with allowSafeOsUpdate and an idle updater i
 });
 
 for (
-  const [second, text] of [
-    [updaterIdle("0,0,0,5,9"), "the host's own updater started while snapshot"],
+  const [second, text, rc] of [
+    [
+      updaterIdle("0,0,0,5,9"),
+      "the host's own updater started while snapshot",
+      "0",
+    ],
     [
       execOut("@@UPDATER-RUNS:0,0,0,5,7\n@@UPDATER-BUSY:running"),
       "the host's own updater started while snapshot",
+      "0",
     ],
-    [execOut(""), "the host's own updater could not be read again"],
+    [execOut(""), "the host's own updater could not be read again", "0"],
+    // The call itself fails (ssh drops, a timeout): the snapshot is deleted too.
+    [
+      updaterIdle("0,0,0,5,7"),
+      "the host's own updater could not be read again",
+      "1",
+    ],
   ] as const
 ) {
-  Deno.test(`safeOsUpdate: an updater that starts during the snapshot deletes it and changes nothing (${text})`, async () => {
+  Deno.test(`safeOsUpdate: an updater that starts during the snapshot deletes it and changes nothing (${text}, rc ${rc})`, async () => {
     await withFake({
       ...osUpdateEnv(),
       FAKE_SWAMP_UPDATER_1: updaterIdle("0,0,0,5,7"),
       FAKE_SWAMP_UPDATER_2: second,
+      FAKE_SWAMP_UPDATER_RC_2: rc,
     }, async () => {
       const t = mkCtx({ sshModel: "ssh", machines: [AUTO_SAFE_VM] });
       const err = await assertRejects(
@@ -2704,7 +2716,7 @@ Deno.test("HOST_UPDATER_CHECK_CMD: activating counts as running; idle needs a st
     const check = async (states: string[], exit = 0, starts = times()) => {
       await Deno.writeTextFile(
         `${dir}/systemctl`,
-        `#!/bin/sh\ncase "$3" in\n` +
+        `#!/bin/sh\necho "$3" >> '${dir}/calls'\ncase "$3" in\n` +
           `  InactiveExitTimestampMonotonic) printf '%s\\n' ${
             lines(starts)
           } ;;\n` +
@@ -2720,6 +2732,12 @@ Deno.test("HOST_UPDATER_CHECK_CMD: activating counts as running; idle needs a st
     const run = async (states: string[], exit = 0, starts = times()) =>
       (await check(states, exit, starts)).state;
     assertEquals(await run(each()), "idle");
+    // The start times are read before the states: a unit that starts between the two
+    // reads then shows as running, not as idle with its new start time.
+    assertEquals(
+      (await Deno.readTextFile(`${dir}/calls`)).trim().split("\n"),
+      ["InactiveExitTimestampMonotonic", "ActiveState"],
+    );
     // The start times come back in unit order; they are needed for idle.
     assertEquals(
       await check(each(), 0, times("0", "12", "0", "345")),
@@ -2772,6 +2790,18 @@ Deno.test("globalArguments: allowSafeOsUpdate true needs auto with osAutoScope s
       }],
     })),
     "allowSafeOsUpdate applies only with osAutoScope security, but this machine sets osAutoScope: all",
+  );
+  // An osUpdater model skips the built-in updater check, so the two do not mix.
+  assertStringIncludes(
+    issues(parse({
+      machines: [{
+        host: "web1",
+        osUpdatePolicy: "auto",
+        allowSafeOsUpdate: true,
+        osUpdater: { model: "my-os" },
+      }],
+    })),
+    "allowSafeOsUpdate cannot be used with an osUpdater model",
   );
   assertStringIncludes(
     issues(parse({

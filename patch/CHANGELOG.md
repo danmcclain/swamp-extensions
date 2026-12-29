@@ -16,7 +16,7 @@ published before the monorepo, or from a squashed branch).
   `docker-ce` for example, under a snapshot and a health check. The host keeps
   its daily security updates. `provisionAccess` then grants the upgrade
   commands: re-run it on each machine you set it on. The field on any other
-  machine is a configuration error.
+  machine, or with an `osUpdater` model, is a configuration error.
 - On such a machine, `safeOsUpdate` refuses before the snapshot, and changes
   nothing, while the host's own updater runs (or when that cannot be read), so a
   snapshot never catches a half-done package transaction. It asks again after

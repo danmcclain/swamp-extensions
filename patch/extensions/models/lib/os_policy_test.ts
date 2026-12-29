@@ -441,6 +441,17 @@ Deno.test("effectivePolicy: allowSafeOsUpdate true off auto, or with osAutoScope
     Error,
   );
   assertStringIncludes(scopeInherited.message, "(inherited from the fleet)");
+  assertThrows(
+    () =>
+      effectivePolicy({
+        host: "m",
+        osUpdatePolicy: "auto",
+        allowSafeOsUpdate: true,
+        osUpdater: { model: "my-os" },
+      }, {}),
+    Error,
+    "allowSafeOsUpdate is true, but the machine has an osUpdater model",
+  );
   // false is never a contradiction.
   assertEquals(
     effectivePolicy({
