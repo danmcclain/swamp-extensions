@@ -45,6 +45,7 @@
 #                                           free answer ({busy:false}); exit FAKE_SWAMP_BUSY_RC (0)
 #   model method run M drain|resume ... (a busy guard with drain) exit FAKE_SWAMP_DRAIN_RC /
 #                                           FAKE_SWAMP_RESUME_RC (0), "drain failed" / "resume failed" on stderr
+#   model method run M deleteVmSnapshot ...  exit FAKE_SWAMP_DELETE_RC (else FAKE_SWAMP_METHOD_RC, 0)
 #   model method run M <other> ...    prints nothing, exit FAKE_SWAMP_METHOD_RC (0)
 #
 # FAKE_SWAMP_MODEL_GET / FAKE_SWAMP_GET_RC are not read here: the model reads
@@ -220,6 +221,9 @@ if [ "$1" = "model" ] && [ "$2" = "method" ] && [ "$3" = "run" ]; then
       printf '%s\n' "$out"
       [ "$rc" -eq 0 ] || printf '%s\n' "privileges failed" >&2
       exit "$rc"
+      ;;
+    deleteVmSnapshot)
+      exit "${FAKE_SWAMP_DELETE_RC:-${FAKE_SWAMP_METHOD_RC:-0}}"
       ;;
     *)
       exit "${FAKE_SWAMP_METHOD_RC:-0}"

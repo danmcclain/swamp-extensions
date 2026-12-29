@@ -6608,7 +6608,9 @@ export const model = {
               () => ({ state: "unknown" as const, runs: null }),
             );
             if (again.state !== "idle" || again.runs !== updaterRuns) {
-              const deleted = await snapper.delete(snap);
+              // A delete that throws (an ssh failure for pct) is a failed delete: the
+              // refusal must still say that the snapshot is left behind.
+              const deleted = await snapper.delete(snap).catch(() => false);
               throw new Error(
                 `safeOsUpdate of ${args.host} refused: the host's own updater ${
                   again.state === "unknown"

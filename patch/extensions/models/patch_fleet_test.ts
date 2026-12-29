@@ -2652,6 +2652,27 @@ for (
   });
 }
 
+Deno.test("safeOsUpdate: when the snapshot cannot be deleted after the second check, the refusal says so", async () => {
+  await withFake({
+    ...osUpdateEnv(),
+    FAKE_SWAMP_UPDATER_1: updaterIdle("0,0,0,5,7"),
+    FAKE_SWAMP_UPDATER_2: updaterIdle("0,0,0,5,9"),
+    FAKE_SWAMP_DELETE_RC: "1",
+  }, async () => {
+    const t = mkCtx({ sshModel: "ssh", machines: [AUTO_SAFE_VM] });
+    await assertRejects(
+      () =>
+        model.methods.safeOsUpdate.execute(
+          model.methods.safeOsUpdate.arguments.parse({ host: "web1" }),
+          t.ctx,
+        ),
+      Error,
+      "deleting it FAILED: delete it by hand and never roll back to it",
+    );
+    assertEquals(t.written("osUpdate"), []);
+  });
+});
+
 for (
   const [state, text] of [
     ["running", "the host's own updater is running now"],
