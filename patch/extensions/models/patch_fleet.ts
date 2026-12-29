@@ -5000,7 +5000,7 @@ export function guardedExecute<
 /** @dmc/patch/fleet model. */
 export const model = {
   type: "@dmc/patch/fleet",
-  version: "2026.12.29.1",
+  version: "2026.12.29.2",
   upgrades: [
     {
       toVersion: "2026.10.01.1",
@@ -5108,6 +5108,15 @@ export const model = {
         "gain expectRefused and keyLoginError (defaults [] and null). The dnf cache age also " +
         "reads /var/cache/dnf/last_makecache, and the status report no longer lists access " +
         "records as retired machines.",
+      upgradeAttributes: (old: Record<string, unknown>) => old,
+    },
+    {
+      toVersion: "2026.12.29.2",
+      description:
+        "Additive globalArguments change, no migration needed: machines take an optional " +
+        "`allowSafeOsUpdate` (auto with osAutoScope security only) that lets safeOsUpdate " +
+        "install the updates the host's own updater skips. Re-run provisionAccess on a " +
+        "machine you set it on, so the login gets the upgrade commands.",
       upgradeAttributes: (old: Record<string, unknown>) => old,
     },
   ],

@@ -9,6 +9,18 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.29.2 (2026-12-29)
+
+- `allowSafeOsUpdate` (per machine, `auto` with `osAutoScope: security` only)
+  lets `safeOsUpdate` install the updates that the host's own updater skips,
+  `docker-ce` for example, under a snapshot and a health check. The host keeps
+  its daily security updates. `provisionAccess` then grants the upgrade
+  commands: re-run it on each machine you set it on. The field on any other
+  machine is a configuration error.
+- On such a machine, `safeOsUpdate` refuses before the snapshot, and changes
+  nothing, while the host's own updater runs (or when that cannot be read), so a
+  snapshot never catches a half-done package transaction.
+
 ## 2026.12.29.1 (2026-12-29)
 
 - Negative enforcement in `auditAccess`: `expectRefused` (`user`, `root`) names
