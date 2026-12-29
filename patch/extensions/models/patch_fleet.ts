@@ -588,7 +588,8 @@ const Machine = z.object({
   osUpdatePolicy: OsUpdatePolicy.optional().describe(
     "Who may change this host's OS packages and reboots. managed (fleet default): " +
       "@dmc/patch scans, upgrades (safeOsUpdate) and reboots. auto: the host's own updater " +
-      "installs OS updates, so @dmc/patch scans and reboots but never upgrades. scan-only: " +
+      "installs OS updates, so @dmc/patch scans and reboots but does not upgrade (unless " +
+      "allowSafeOsUpdate is set). scan-only: " +
       "@dmc/patch only scans; upgrades and reboots are refused, even with force. " +
       "Absent = inherit globalArguments.osUpdatePolicy.",
   ),
@@ -603,6 +604,14 @@ const Machine = z.object({
       "false: a missing updater refuses the provision (nothing is changed). Absent = " +
       "inherit globalArguments.installUpdater. true on a machine whose effective policy " +
       "is managed or scan-only is a configuration error.",
+  ),
+  allowSafeOsUpdate: z.boolean().optional().describe(
+    "true: on an auto machine with osAutoScope security, safeOsUpdate may also upgrade " +
+      "the host, for the updates its own updater skips (docker-ce, for example), under " +
+      "a snapshot and a health check. provisionAccess then grants the upgrade commands. " +
+      "Absent or false: safeOsUpdate is refused on an auto machine. true on a machine " +
+      "whose effective policy is not auto, or whose osAutoScope is all, is a " +
+      "configuration error.",
   ),
   health: z.array(HealthCheck).default([]).describe(
     "Health checks used as the healthyAfter verdict for OS update / reboot / docker. " +
@@ -797,6 +806,23 @@ const Machine = z.object({
         `installUpdater applies only when osUpdatePolicy is auto, but this machine sets osUpdatePolicy: ${m.osUpdatePolicy}`,
     });
   }
+  if (m.allowSafeOsUpdate === true) {
+    if (m.osUpdatePolicy === "managed" || m.osUpdatePolicy === "scan-only") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["allowSafeOsUpdate"],
+        message:
+          `allowSafeOsUpdate applies only when osUpdatePolicy is auto, but this machine sets osUpdatePolicy: ${m.osUpdatePolicy}`,
+      });
+    } else if (m.osAutoScope === "all") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["allowSafeOsUpdate"],
+        message:
+          "allowSafeOsUpdate applies only with osAutoScope security, but this machine sets osAutoScope: all",
+      });
+    }
+  }
 });
 
 const GlobalArgs = z.object({
@@ -845,6 +871,27 @@ const GlobalArgs = z.object({
         message:
           `installUpdater applies only when osUpdatePolicy is auto, but ${m.host} inherits osUpdatePolicy: ${g.osUpdatePolicy} from the fleet`,
       });
+    }
+    if (m.allowSafeOsUpdate === true) {
+      const policy = m.osUpdatePolicy ?? g.osUpdatePolicy;
+      if (m.osUpdatePolicy === undefined && policy !== "auto") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["machines", i, "allowSafeOsUpdate"],
+          message:
+            `allowSafeOsUpdate applies only when osUpdatePolicy is auto, but ${m.host} inherits osUpdatePolicy: ${g.osUpdatePolicy} from the fleet`,
+        });
+      } else if (
+        policy === "auto" && m.osAutoScope === undefined &&
+        g.osAutoScope === "all"
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["machines", i, "allowSafeOsUpdate"],
+          message:
+            `allowSafeOsUpdate applies only with osAutoScope security, but ${m.host} inherits osAutoScope: all from the fleet`,
+        });
+      }
     }
   });
 });
@@ -1912,6 +1959,34 @@ export async function resolveHealthChecks(
 // on ssh-vs-pct. `scan` keeps its own batched fan-out (one call for every ssh host, one
 // per node) to stay under swamp's runModel call budget.
 // ---------------------------------------------------------------------------
+
+/** The units of the hosts' own updaters (dnf-automatic, dnf5-automatic, apt's daily
+ *  timers). unattended-upgrades.service is not one: it only waits for shutdown. */
+export const HOST_UPDATER_UNITS = [
+  "dnf-automatic.service",
+  "dnf-automatic-install.service",
+  "dnf5-automatic.service",
+  "apt-daily.service",
+  "apt-daily-upgrade.service",
+] as const;
+
+/** Reads, without privilege, whether the host's own updater runs now. Prints one marker
+ *  line: `@@UPDATER-BUSY:running` (a unit is active, activating, deactivating or
+ *  reloading: a oneshot updater is `activating` while it runs), `idle`, or `unknown`
+ *  (no systemctl). */
+export const HOST_UPDATER_CHECK_CMD =
+  "command -v systemctl >/dev/null 2>&1 || { echo @@UPDATER-BUSY:unknown; exit 0; }; " +
+  `s=" $(systemctl show -p ActiveState --value ${
+    HOST_UPDATER_UNITS.join(" ")
+  } 2>/dev/null | tr '\\n' ' ') "; ` +
+  'case "$s" in *" active "*|*" activating "*|*" deactivating "*|*" reloading "*) ' +
+  "echo @@UPDATER-BUSY:running ;; *) echo @@UPDATER-BUSY:idle ;; esac";
+
+/** The state HOST_UPDATER_CHECK_CMD printed; "unknown" when there is no marker. */
+export function hostUpdaterState(out: string): "running" | "idle" | "unknown" {
+  const m = /@@UPDATER-BUSY:(running|idle|unknown)/.exec(out);
+  return m ? m[1] as "running" | "idle" | "unknown" : "unknown";
+}
 
 /** The built-in OS upgrade, for the package manager the machine has. Works as root
  *  (pct exec) or through `sudo -n` (ssh as non-root). apt honours `mode` (safe =
@@ -6290,8 +6365,11 @@ export const model = {
         "The OS package layer is pluggable too: an `osUpdater` decoration names any model " +
         "that implements the OS updater contract (scanOs / upgradeOs / listPackages); " +
         "otherwise the built-in apt/dnf/apk/pacman upgrade runs. Reboot is never automatic. " +
-        "Refused, before any change, unless the machine's effective osUpdatePolicy is managed " +
-        "and os is not false (auto: the host upgrades itself; scan-only: never upgraded).",
+        "Refused, before any change, unless os is not false and the machine's effective " +
+        "osUpdatePolicy is managed, or auto with allowSafeOsUpdate: true (auto without it: " +
+        "the host upgrades itself; scan-only: never upgraded). On an auto machine it is also " +
+        "refused, before the snapshot, while the host's own updater runs (or when that " +
+        "cannot be read).",
       arguments: z.object({
         host: z.string().min(1).describe("Machine (host) to update"),
         mode: z.enum(["safe", "full"]).default("safe").describe(
@@ -6434,6 +6512,29 @@ export const model = {
             before.updatesCount ?? "?"
           } updates (${before.packageManager})${os.note}`,
         );
+
+        // An auto machine (allowSafeOsUpdate) also runs its own updater. While it runs, a
+        // snapshot would catch a half-done package transaction (and a rollback would restore
+        // it), and the upgrade would wait for or fail on the package lock. So refuse, before
+        // any change, unless the host says its updater is idle. A plugged osUpdater owns the
+        // OS layer, so it is not asked.
+        if (
+          !os.model &&
+          capabilitiesFor(machine, context.globalArgs).autoUpdates !== null
+        ) {
+          const state = hostUpdaterState(
+            (await transport.exec(HOST_UPDATER_CHECK_CMD, 30)).out,
+          );
+          if (state !== "idle") {
+            throw new Error(
+              state === "running"
+                ? `safeOsUpdate of ${args.host} refused: the host's own updater is running now (${
+                  HOST_UPDATER_UNITS.join(", ")
+                }); nothing was changed, run it again when the updater has finished`
+                : `safeOsUpdate of ${args.host} refused: could not read whether the host's own updater is running (no systemctl, or no answer); nothing was changed`,
+            );
+          }
+        }
 
         // Snapshot up front: it guards the OS update AND the app update on top.
         let snap: string | null = null;

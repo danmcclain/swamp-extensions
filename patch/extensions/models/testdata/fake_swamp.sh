@@ -17,6 +17,7 @@
 #       command with "compose ps -q"      prints FAKE_SWAMP_PS
 #       command with "Config.Image"       prints FAKE_SWAMP_INSPECT_1, then _2
 #       command with "dpkg-query"         prints FAKE_SWAMP_PKGS_1, then _2
+#       the host updater check ("@@UPDATER-BUSY")  prints FAKE_SWAMP_UPDATER (else FAKE_SWAMP_EXEC)
 #       helper pull, or a command with "@@PULLED"  prints FAKE_SWAMP_PULLED, exit FAKE_SWAMP_PULL_RC (0)
 #   model method run M listVmSnapshots ...  prints FAKE_SWAMP_VMSNAPS, exit FAKE_SWAMP_VMSNAPS_RC (0)
 #   model method run M listGuests ...       prints FAKE_SWAMP_GUESTS, exit FAKE_SWAMP_GUESTS_RC (0)
@@ -149,6 +150,8 @@ if [ "$1" = "model" ] && [ "$2" = "method" ] && [ "$3" = "run" ]; then
         *"compose ps -q"*) printf '%s\n' "${FAKE_SWAMP_PS-}" ;;
         *"Config.Image"*) seq_out INSPECT ;;
         *"dpkg-query"*) seq_out PKGS ;;
+        # The host updater check: FAKE_SWAMP_UPDATER, else the exec output.
+        *"@@UPDATER-BUSY"*) printf '%s\n' "${FAKE_SWAMP_UPDATER-${FAKE_SWAMP_EXEC-}}" ;;
         *) printf '%s\n' "${FAKE_SWAMP_EXEC-}" ;;
       esac
       exit "${FAKE_SWAMP_EXEC_RC:-0}"

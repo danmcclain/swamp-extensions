@@ -299,11 +299,38 @@ fleet default in `globalArguments`, and override it per machine.
 | ------ | --------------------------- | ------ | ------------ |
 | `managed` (default) | yes | yes | upgrade and reboot |
 | `auto` | no: the host's own updater installs `osAutoScope` (`security`, the default, or `all`) | yes, health-checked | reboot |
+| `auto` + `allowSafeOsUpdate` | yes, for the rest: the host's updater installs the security updates, `safeOsUpdate` the others | yes, health-checked | upgrade and reboot |
 | `scan-only` | no | no, also with `force` | none |
 
 Both refusals happen in the method body, before any snapshot or connection, so
 a skipped check cannot bypass them. `osAutoScope` on a machine whose policy is
 not `auto` is a configuration error.
+
+**`allowSafeOsUpdate`.** With `osAutoScope: security`, the host's updater skips
+every update that is not a security update. Some of these restart a service,
+for example `docker-ce` restarts the engine and all its containers. Set
+`allowSafeOsUpdate: true` on such a machine and run `safeOsUpdate` in a window
+you choose (a scheduled workflow, for example): it installs the rest under a
+snapshot and a health check, and rolls back when the machine does not return
+healthy. The host keeps its daily security updates. Re-run `provisionAccess`
+after you set it: the login then gets the upgrade commands, and the audit
+reports them as `privilege-missing` until then. The field is a configuration
+error on a machine whose effective policy is not `auto`, or whose effective
+`osAutoScope` is `all` (the host's updater then installs every update itself).
+
+On such a machine, `safeOsUpdate` first asks systemd, without privilege, if the
+host's own updater runs now (`dnf-automatic`, `dnf-automatic-install`,
+`dnf5-automatic`, `apt-daily`, `apt-daily-upgrade`). While one of them runs, or
+when the answer cannot be read, it refuses before the snapshot and changes
+nothing: a snapshot then could catch a half-done package transaction, and a
+rollback would restore it. Run it again later. The check does not hold the
+package lock, so an updater that starts after the check can still meet the
+upgrade: dnf waits for the lock, apt stops with an error and the run fails with
+no rollback (the host is still healthy). So schedule the run away from the
+updater's timer. dnf-automatic runs at 06:00 plus up to 60 minutes. On apt,
+`apt-daily.timer` runs twice a day with up to 12 hours of random delay, so no
+window is free of it; there, a run that fails on the lock is the expected case
+to run again.
 
 On an `auto` machine, `provisionAccess` configures the host's updater with
 files of its own, and never edits the package's files:
@@ -798,6 +825,7 @@ declares its nature:
   os: true                    # collect OS package status (default true; false = skip OS)
   reach: ssh | pct            # ssh (default); pct needs an unsafe.pctExec record; no fallback
   osUpdatePolicy: auto        # optional: overrides the fleet default (see OS update policy)
+  allowSafeOsUpdate: true     # optional, auto + security only: safeOsUpdate installs the rest
 
   # --- location (pick the one that applies) ---
   vm:                         # a Proxmox VM — snapshot-guarded OS update via the node model
@@ -1379,7 +1407,7 @@ methods: {
 | ------ | ------- |
 | `scan` | Fan out over the fleet: collect OS package status + docker image drift per machine, evaluate health, and refresh `source` app-update checks. Batched (one ssh call for all ssh hosts, one call per Proxmox node for its CTs, one health call per machine) and resilient: one unreachable host or node can't sink the run. See the [scan call budget](#the-scan-call-budget). |
 | `import` | Emit a suggested `machines:` block seeded from the `sshModel` host list and Proxmox guest discovery (VMs → `vm`, CTs → `ct` + commented `source`). Paste into `globalArguments` and decorate. |
-| `safeOsUpdate` | Snapshot-guarded OS update for one machine (see below). Refused unless the machine's `osUpdatePolicy` is `managed` and `os` is on. |
+| `safeOsUpdate` | Snapshot-guarded OS update for one machine (see below). Refused unless `os` is on and the machine's `osUpdatePolicy` is `managed`, or `auto` with `allowSafeOsUpdate: true`. |
 | `safeUpdate` | Health-checked, rollback-capable **docker** update: record image ids → pull + `up -d` → wait for health (polls stop early to keep the calls the rollback needs) → roll back to the prior image on failure. Replaced images are retained for `retentionHours` (pruned by `pruneImages`). Opt-in `snapshot` (or the machine's `docker.snapshot`, default false): pull first, and only when the pull brings a new image, snapshot through the machine's `vm`, `ct` or `snapshotter` guard before `up -d`; the snapshot is retained for `rollback` and `pruneSnapshots`. |
 | `reboot` | Graceful reboot: `systemctl reboot` (ssh, through the exact `sudo -n systemd-run` entry so the call returns before the link drops) or `pct reboot` (a CT on the `pct` path). Refused on a `scan-only` machine, also with `force`. Guarded on `needsReboot` unless `force`; waits for return (`waitTimeoutSec`, default 300 s: a scan every 10 s, at most 15 scans, so a longer wait scans less often); runs health as **detection** (with the `healthGraceSec` grace window, default 120 s). |
 | `rollback` | Deliberately revert a machine to its newest retained pre-update snapshot, or a named one, through the snapshotter that took it (VM or CT snapshot rollback through the node model / `pct rollback` on the `unsafe.pctExec` path / your `snapshotter`'s `rollback`). The recovery for a reboot/update that left a host unhealthy. Then runs health, with the `healthGraceSec` grace window (default 120 s). |

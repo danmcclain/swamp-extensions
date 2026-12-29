@@ -247,7 +247,7 @@ Deno.test("osRefusal: safeOsUpdate is refused on auto and scan-only, with the ho
   );
   assertEquals(
     onAuto,
-    "safeOsUpdate refused for web1: osUpdatePolicy is auto (the host installs its own OS updates); use reboot for pending reboots",
+    "safeOsUpdate refused for web1: osUpdatePolicy is auto (the host installs its own OS updates); use reboot for pending reboots, or set allowSafeOsUpdate: true (osAutoScope security only) to let safeOsUpdate install the rest",
   );
   const onScan = osRefusal(
     "safeOsUpdate",
@@ -355,6 +355,99 @@ Deno.test("effectivePolicy: installUpdater true on a machine whose policy is not
       installUpdater: false,
     }, {})
       .policy,
+    "managed",
+  );
+});
+
+Deno.test("capabilitiesFor: allowSafeOsUpdate lets an auto + security machine upgrade, and nothing else changes", () => {
+  const auto: PolicyMachine = { host: "m", osUpdatePolicy: "auto" };
+  assertEquals(capabilitiesFor(auto, {}).osUpgrade, false);
+  const allowed = capabilitiesFor({ ...auto, allowSafeOsUpdate: true }, {});
+  assertEquals(allowed.osUpgrade, true);
+  // The host's own updater stays on, with the same scope.
+  assertEquals(allowed.autoUpdates, "security");
+  assertEquals(allowed.reboot, true);
+  assertEquals(
+    capabilitiesFor({ ...auto, allowSafeOsUpdate: false }, {}).osUpgrade,
+    false,
+  );
+  // os: false still turns OS upgrades off.
+  assertEquals(
+    capabilitiesFor({ ...auto, os: false, allowSafeOsUpdate: true }, {})
+      .osUpgrade,
+    false,
+  );
+});
+
+Deno.test("osRefusal: safeOsUpdate runs on auto + allowSafeOsUpdate, and the auto refusal names the field", () => {
+  assertEquals(
+    osRefusal("safeOsUpdate", {
+      host: "web1",
+      osUpdatePolicy: "auto",
+      allowSafeOsUpdate: true,
+    }, {}),
+    null,
+  );
+  const refused = osRefusal("safeOsUpdate", {
+    host: "web1",
+    osUpdatePolicy: "auto",
+  }, {});
+  assertStringIncludes(refused ?? "", "allowSafeOsUpdate: true");
+  // The reboot message does not offer the field: reboot is already allowed on auto.
+  const scan = osRefusal("reboot", {
+    host: "web1",
+    osUpdatePolicy: "scan-only",
+  }, {});
+  assertEquals((scan ?? "").includes("allowSafeOsUpdate"), false);
+});
+
+Deno.test("effectivePolicy: allowSafeOsUpdate true off auto, or with osAutoScope all, is a configuration error", () => {
+  assertThrows(
+    () =>
+      effectivePolicy({
+        host: "m",
+        osUpdatePolicy: "managed",
+        allowSafeOsUpdate: true,
+      }, {}),
+    Error,
+    "allowSafeOsUpdate applies only when the policy is auto",
+  );
+  const inherited = assertThrows(
+    () =>
+      effectivePolicy({ host: "m", allowSafeOsUpdate: true }, {
+        osUpdatePolicy: "scan-only",
+      }),
+    Error,
+  );
+  assertStringIncludes(inherited.message, "(inherited from the fleet)");
+  assertThrows(
+    () =>
+      effectivePolicy({
+        host: "m",
+        osUpdatePolicy: "auto",
+        osAutoScope: "all",
+        allowSafeOsUpdate: true,
+      }, {}),
+    Error,
+    "nothing left for safeOsUpdate",
+  );
+  const scopeInherited = assertThrows(
+    () =>
+      effectivePolicy({
+        host: "m",
+        osUpdatePolicy: "auto",
+        allowSafeOsUpdate: true,
+      }, { osAutoScope: "all" }),
+    Error,
+  );
+  assertStringIncludes(scopeInherited.message, "(inherited from the fleet)");
+  // false is never a contradiction.
+  assertEquals(
+    effectivePolicy({
+      host: "m",
+      osUpdatePolicy: "managed",
+      allowSafeOsUpdate: false,
+    }, {}).policy,
     "managed",
   );
 });

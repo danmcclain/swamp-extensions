@@ -18,7 +18,11 @@ import {
   assertThrows,
 } from "jsr:@std/assert@1";
 import { createModelTestContext } from "jsr:@systeminit/swamp-testing@0.20260604.20";
-import { authorizedKeysLine, PATHS } from "./lib/access_artifacts.ts";
+import {
+  authorizedKeysLine,
+  PATHS,
+  provisionScript,
+} from "./lib/access_artifacts.ts";
 import {
   PRIV_COMMANDS,
   privCommand,
@@ -2547,6 +2551,181 @@ Deno.test("safeOsUpdate: a VM is snapshotted first and the snapshot record track
     );
     assertStringIncludes(t.written("snapshot")[0].name, "snap-web1-");
   });
+});
+
+const AUTO_SAFE_VM = {
+  host: "web1",
+  vm: { proxmoxNode: "pve", vmid: 100 },
+  osUpdatePolicy: "auto",
+  allowSafeOsUpdate: true,
+};
+
+Deno.test("safeOsUpdate: an auto VM with allowSafeOsUpdate and an idle updater is snapshotted and upgraded like a managed one", async () => {
+  await withFake({
+    ...osUpdateEnv(),
+    FAKE_SWAMP_UPDATER: execOut("@@UPDATER-BUSY:idle"),
+  }, async () => {
+    const t = mkCtx({ sshModel: "ssh", machines: [AUTO_SAFE_VM] });
+    await model.methods.safeOsUpdate.execute(
+      model.methods.safeOsUpdate.arguments.parse({
+        host: "web1",
+        retentionHours: 48,
+      }),
+      t.ctx,
+    );
+    const os = t.one("osUpdate");
+    assertEquals(os.outcome, "updated");
+    assertMatch(String(os.snapshot), /^preupdate-\d{4}-\d{2}-\d{2}T/);
+    assertEquals(t.one("snapshot").status, "active");
+    // The updater check ran, before the snapshot.
+    const names = t.calls.map((c) =>
+      `${c.method} ${JSON.stringify(c.arguments ?? {})}`
+    );
+    const check = names.findIndex((n) => n.includes("@@UPDATER-BUSY"));
+    const snapshot = names.findIndex((n) => n.startsWith("createVmSnapshot"));
+    assert(check >= 0, `no updater check in ${names.join(" | ")}`);
+    assert(
+      snapshot < 0 || check < snapshot,
+      "the check runs before the snapshot",
+    );
+  });
+});
+
+for (
+  const [state, text] of [
+    ["running", "the host's own updater is running now"],
+    ["unknown", "could not read whether the host's own updater is running"],
+    ["", "could not read whether the host's own updater is running"],
+  ] as const
+) {
+  Deno.test(`safeOsUpdate: an auto VM whose updater state is "${state}" is refused before the snapshot`, async () => {
+    await withFake({
+      ...osUpdateEnv(),
+      FAKE_SWAMP_UPDATER: execOut(state ? `@@UPDATER-BUSY:${state}` : ""),
+    }, async () => {
+      const t = mkCtx({ sshModel: "ssh", machines: [AUTO_SAFE_VM] });
+      await assertRejects(
+        () =>
+          model.methods.safeOsUpdate.execute(
+            model.methods.safeOsUpdate.arguments.parse({ host: "web1" }),
+            t.ctx,
+          ),
+        Error,
+        text,
+      );
+      assertEquals(t.written("snapshot"), []);
+      assertEquals(t.written("osUpdate"), []);
+    });
+  });
+}
+
+Deno.test("safeOsUpdate: a managed machine does not run the updater check", async () => {
+  await withFake(osUpdateEnv(), async () => {
+    const t = mkCtx({
+      sshModel: "ssh",
+      machines: [{ host: "web1", vm: { proxmoxNode: "pve", vmid: 100 } }],
+    });
+    await model.methods.safeOsUpdate.execute(
+      model.methods.safeOsUpdate.arguments.parse({ host: "web1" }),
+      t.ctx,
+    );
+    assert(
+      !t.calls.some((c) =>
+        JSON.stringify(c.arguments ?? {}).includes("@@UPDATER-BUSY")
+      ),
+    );
+  });
+});
+
+Deno.test("HOST_UPDATER_CHECK_CMD: a oneshot updater that is activating counts as running", async () => {
+  // Run the real command with a fake systemctl that prints the given states.
+  const dir = await Deno.makeTempDir();
+  try {
+    const run = async (states: string[]) => {
+      await Deno.writeTextFile(
+        `${dir}/systemctl`,
+        `#!/bin/sh\nprintf '%s\\n' ${states.map((s) => `'${s}'`).join(" ")}\n`,
+      );
+      await Deno.chmod(`${dir}/systemctl`, 0o755);
+      const out = await new Deno.Command("sh", {
+        args: ["-c", fleet.HOST_UPDATER_CHECK_CMD],
+        env: { PATH: `${dir}:/usr/bin:/bin` },
+      }).output();
+      return fleet.hostUpdaterState(new TextDecoder().decode(out.stdout));
+    };
+    assertEquals(await run(["inactive", "inactive", "inactive"]), "idle");
+    assertEquals(await run(["inactive", "activating", "inactive"]), "running");
+    assertEquals(await run(["active", "inactive"]), "running");
+    assertEquals(await run(["deactivating"]), "running");
+    assertEquals(await run(["failed", "inactive"]), "idle");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+  assertEquals(fleet.hostUpdaterState("noise"), "unknown");
+});
+
+Deno.test("globalArguments: allowSafeOsUpdate true needs auto with osAutoScope security, set or inherited", () => {
+  const parse = (g: Record<string, unknown>) =>
+    model.globalArguments.safeParse({ sshModel: "ssh", ...g });
+  const issues = (r: ReturnType<typeof parse>) =>
+    r.success ? "" : JSON.stringify(r.error.issues);
+  assertStringIncludes(
+    issues(parse({
+      machines: [{
+        host: "web1",
+        osUpdatePolicy: "managed",
+        allowSafeOsUpdate: true,
+      }],
+    })),
+    "allowSafeOsUpdate applies only when osUpdatePolicy is auto, but this machine sets osUpdatePolicy: managed",
+  );
+  assertStringIncludes(
+    issues(parse({ machines: [{ host: "web1", allowSafeOsUpdate: true }] })),
+    "web1 inherits osUpdatePolicy: managed from the fleet",
+  );
+  assertStringIncludes(
+    issues(parse({
+      machines: [{
+        host: "web1",
+        osUpdatePolicy: "auto",
+        osAutoScope: "all",
+        allowSafeOsUpdate: true,
+      }],
+    })),
+    "allowSafeOsUpdate applies only with osAutoScope security, but this machine sets osAutoScope: all",
+  );
+  assertStringIncludes(
+    issues(parse({
+      osAutoScope: "all",
+      machines: [{
+        host: "web1",
+        osUpdatePolicy: "auto",
+        allowSafeOsUpdate: true,
+      }],
+    })),
+    "web1 inherits osAutoScope: all from the fleet",
+  );
+  // Valid: auto (own or inherited) with the security scope, and false anywhere.
+  assert(
+    parse({
+      machines: [{
+        host: "web1",
+        osUpdatePolicy: "auto",
+        allowSafeOsUpdate: true,
+      }],
+    }).success,
+  );
+  assert(
+    parse({
+      osUpdatePolicy: "auto",
+      machines: [{ host: "web1", allowSafeOsUpdate: true }],
+    }).success,
+  );
+  assert(
+    parse({
+      machines: [{ host: "web1", allowSafeOsUpdate: false }],
+    }).success,
+  );
 });
 
 Deno.test("safeOsUpdate: a failed VM snapshot aborts before any upgrade", async () => {
@@ -6099,6 +6278,7 @@ Deno.test("accessTargets: each machine's sudo flags follow its capabilities", ()
     machines: [
       { host: "managed" },
       { host: "auto", osUpdatePolicy: "auto" },
+      { host: "autoSafe", osUpdatePolicy: "auto", allowSafeOsUpdate: true },
       { host: "scan", osUpdatePolicy: "scan-only" },
       { host: "noos", os: false },
     ],
@@ -6107,11 +6287,26 @@ Deno.test("accessTargets: each machine's sudo flags follow its capabilities", ()
   assertEquals(sudo, {
     managed: { osUpgrade: true, osCheck: true, reboot: true, docker: false },
     auto: { osUpgrade: false, osCheck: true, reboot: true, docker: false },
+    autoSafe: { osUpgrade: true, osCheck: true, reboot: true, docker: false },
     scan: { osUpgrade: false, osCheck: false, reboot: false, docker: false },
     noos: { osUpgrade: false, osCheck: false, reboot: true, docker: false },
   });
   const auto = targets.find((t) => t.host === "auto")!;
   assertEquals(auto.input.autoUpdates, "security");
+  // allowSafeOsUpdate adds the upgrade grant and keeps the host's own updater.
+  const autoSafe = targets.find((t) => t.host === "autoSafe")!;
+  assertEquals(autoSafe.input.autoUpdates, "security");
+  // The rendered provision script: both get the dnf-automatic config, only autoSafe
+  // gets the upgrade commands in its sudoers.
+  const plain = provisionScript(auto.input);
+  const safe = provisionScript(autoSafe.input);
+  for (const s of [plain, safe]) {
+    assertStringIncludes(s, PATHS.dnfAutoConf);
+  }
+  for (const id of ["dnf-upgrade", "apt-upgrade"]) {
+    assert(safe.includes(id), `${id} missing in the autoSafe script`);
+    assert(!plain.includes(id), `${id} present in the plain auto script`);
+  }
 });
 
 Deno.test("PKG_MANIFEST_CMD lists pacman packages as name<TAB>version, after the others", () => {
@@ -8827,7 +9022,7 @@ Deno.test("safeOsUpdate: refused on an auto VM with no snapshot, no connection a
           t.ctx,
         ),
       Error,
-      "safeOsUpdate refused for web1: osUpdatePolicy is auto (the host installs its own OS updates); use reboot for pending reboots",
+      "safeOsUpdate refused for web1: osUpdatePolicy is auto (the host installs its own OS updates); use reboot for pending reboots, or set allowSafeOsUpdate: true",
     );
     assertEquals(t.calls.length, 0);
     assertEquals(t.written("snapshot"), []);
