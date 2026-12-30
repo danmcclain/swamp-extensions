@@ -32,6 +32,20 @@ export interface Dimension {
   note?: string;
 }
 
+/** What to do with one comment that the change adds or changes. */
+export type CommentVerdict = "remove" | "fix-code" | "encode" | "keep";
+
+/** One finding of the comment review. It never stops a release. */
+export interface CommentFinding {
+  verdict: CommentVerdict;
+  file: string;
+  line: number;
+  comment: string;
+  reason: string;
+  /** The change to make; empty for `keep`. */
+  fix?: string;
+}
+
 /** One review record: `<extension>/<sourceHash>.json` on the reviews branch. */
 export interface Review {
   schema: 1;
@@ -49,6 +63,8 @@ export interface Review {
   findings: Finding[];
   /** Dry-run warnings that were there at the review ("ruleId file"). */
   warnings: string[];
+  /** The comment review of the same commit, when one ran. */
+  comments?: CommentFinding[];
   /** Set by hand when a stopped review may be released all the same. */
   accepted?: { reason: string; by: string; at: string };
 }

@@ -117,3 +117,27 @@ Deno.test("dryRunProblems: only the reviewed package may publish", () => {
     /adversarial-review-report/,
   );
 });
+
+Deno.test("check: shows the comments to change, and they never stop it", async () => {
+  const comments: Review["comments"] = [
+    {
+      verdict: "fix-code",
+      file: "a/x.ts",
+      line: 7,
+      comment: "// wait for `x` | y",
+      reason: "a workaround",
+      fix: "call ready()",
+    },
+    { verdict: "keep", file: "a/x.ts", line: 1, comment: "// c", reason: "r" },
+  ];
+  const result = await judge([release], { ...review, comments });
+  assert.ok(result.ok);
+  assert.match(result.report, /2 comment\(s\), 1 to change, 1 kept/);
+  assert.match(
+    result.report,
+    /\*\*fix-code\*\* a\/x\.ts:7: `\/\/ wait for 'x' \\\| y` a workaround Fix: call ready\(\)/,
+  );
+  assert.doesNotMatch(result.report, /x\.ts:1:/);
+  const old = await judge([release], review);
+  assert.doesNotMatch(old.report, /Comment review/);
+});

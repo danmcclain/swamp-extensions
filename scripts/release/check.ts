@@ -38,6 +38,23 @@ function fold(title: string, body: string): string[] {
   ];
 }
 
+/** The comment review: what to change. It never stops a release. */
+function commentReport(review: Review): string[] {
+  if (!Array.isArray(review.comments)) return [];
+  const change = review.comments.filter((c) => c.verdict !== "keep");
+  const kept = review.comments.length - change.length;
+  return [
+    `Comment review: ${review.comments.length} comment(s), ${change.length} to change, ${kept} kept. It does not stop the release.`,
+    "",
+    ...change.map((c) =>
+      `- **${cell(c.verdict)}** ${cell(c.file)}:${c.line}: \`${
+        cell(c.comment).replaceAll("`", "'")
+      }\` ${cell(c.reason)} Fix: ${cell(c.fix ?? "")}`
+    ),
+    ...(change.length ? [""] : []),
+  ];
+}
+
 export function releaseReport(
   release: Release,
   review: Review | null,
@@ -76,6 +93,7 @@ export function releaseReport(
         }: ${cell(f.summary)} ${cell(f.scenario)}`
       ),
       "",
+      ...commentReport(review),
       ...fold(
         "Review by topic",
         [
