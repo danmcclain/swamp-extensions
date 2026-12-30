@@ -22,7 +22,6 @@ import {
   validateConnection,
 } from "./lib/forgejo.ts";
 
-/** The part of swamp's method context this type uses. */
 interface Ctx {
   globalArgs: RegistryGlobals;
   logger?: unknown;
@@ -39,10 +38,8 @@ interface TestHooks {
   _sleep?: Sleep;
 }
 
-/** Wait a number of milliseconds. */
 type Sleep = (ms: number) => Promise<void>;
 
-/** Global arguments: the server only. There is no token. */
 export const RegistryGlobalArgs = z.object({
   apiUrl: ApiUrlArg,
 });
@@ -57,7 +54,6 @@ export const IMAGE_RE =
 /** A tag of the OCI rule, in lower case as Forgejo keeps it, without `--`. */
 export const TAG_RE = /^(?!.*--)[a-z0-9_][a-z0-9_.-]{0,127}$/;
 
-/** A sha256 digest. */
 export const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
 /** A build tag: `build-<UTC time>-<first 12 characters of the commit>`. */
@@ -71,21 +67,16 @@ const MANIFEST_TYPES = [
   "application/vnd.docker.distribution.manifest.list.v2+json",
 ];
 
-/** Time limit of one call. */
 const CALL_TIMEOUT_MS = 30_000;
 
-/** Waits before each new attempt of a call that failed for a short time. */
 const RETRY_WAITS_MS = [1_000, 4_000, 10_000];
 
-/** Tags per page, and the most pages read. */
-const TAG_PAGE = 100;
+const TAGS_PER_PAGE = 100;
 const MAX_TAG_PAGES = 50;
 
-/** The most build tags to compare, newest first. */
-const MAX_BUILD_TAGS = 200;
+const MAX_COMPARED_BUILD_TAGS = 200;
 
-/** True when a string is a regular expression. */
-function compiles(source: string): boolean {
+function isRegExpSource(source: string): boolean {
   try {
     new RegExp(source);
     return true;
@@ -106,7 +97,7 @@ const ResolveArgs = z.object({
     "tag: a lowercase tag without --, not a digest",
   ).describe("The moving tag to resolve, e.g. testing"),
   buildTagPattern: z.string().min(1).max(200).refine(
-    compiles,
+    isRegExpSource,
     "buildTagPattern is not a regular expression",
   ).default(DEFAULT_BUILD_TAG).describe(
     "Regular expression of the build tags; its first group, when it has one, is the commit",
@@ -136,8 +127,9 @@ function log(ctx: Ctx, msg: string, props: Record<string, unknown>): void {
   l?.info?.(msg, props);
 }
 
-/** SHA-256 of a text's bytes as an OCI digest. */
-async function digestOf(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+async function ociSha256Digest(
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<string> {
   const h = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return "sha256:" +
     Array.from(h, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -151,7 +143,6 @@ export class RegistryClient {
   readonly #sleep: Sleep;
   #token = "";
 
-  /** Make a client; `fetcher` defaults to the global fetch, `sleep` to a timer. */
   constructor(
     g: RegistryGlobals,
     image: string,
@@ -166,7 +157,6 @@ export class RegistryClient {
     this.#sleep = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   }
 
-  /** The registry's host, as in an image reference. */
   get host(): string {
     return new URL(this.#base).host;
   }
@@ -241,7 +231,6 @@ export class RegistryClient {
     this.#token = token;
   }
 
-  /** The digest a tag names now, checked against the manifest's own bytes. */
   async digest(tag: string): Promise<string> {
     const path = `/v2/${this.#image}/manifests/${tag}`;
     const { res, body } = await this.#call(
@@ -250,7 +239,7 @@ export class RegistryClient {
       MANIFEST_TYPES.join(", "),
     );
     if (res.status !== 200) throw this.#fail("GET", path, res.status, body);
-    const digest = await digestOf(body);
+    const digest = await ociSha256Digest(body);
     const said = res.headers.get("docker-content-digest");
     if (said !== digest) {
       throw new Error(
@@ -279,12 +268,11 @@ export class RegistryClient {
     return digest;
   }
 
-  /** Every tag of the image. */
   async tags(): Promise<string[]> {
     const out: string[] = [];
     for (let page = 1; page <= MAX_TAG_PAGES; page++) {
       const last = out.at(-1);
-      const path = `/v2/${this.#image}/tags/list?n=${TAG_PAGE}${
+      const path = `/v2/${this.#image}/tags/list?n=${TAGS_PER_PAGE}${
         last === undefined ? "" : `&last=${encodeURIComponent(last)}`
       }`;
       const { res, body } = await this.#call("GET", path, "application/json");
@@ -301,7 +289,7 @@ export class RegistryClient {
       }
     }
     throw new Error(
-      `${this.#image}: more than ${MAX_TAG_PAGES * TAG_PAGE} tags`,
+      `${this.#image}: more than ${MAX_TAG_PAGES * TAGS_PER_PAGE} tags`,
     );
   }
 }
@@ -330,15 +318,15 @@ export async function findBuildTag(
   const re = new RegExp(pattern);
   const builds = (await c.tags()).filter((t) => TAG_RE.test(t) && re.test(t))
     .sort().reverse();
-  for (const t of builds.slice(0, MAX_BUILD_TAGS)) {
+  for (const t of builds.slice(0, MAX_COMPARED_BUILD_TAGS)) {
     if (await c.headDigest(t) === digest) {
       return { buildTag: t, commit: re.exec(t)?.[1] ?? null };
     }
   }
-  if (builds.length > MAX_BUILD_TAGS) {
+  if (builds.length > MAX_COMPARED_BUILD_TAGS) {
     throw new Error(
-      `none of the newest ${MAX_BUILD_TAGS} build tags is ${digest}; ${
-        builds.length - MAX_BUILD_TAGS
+      `none of the newest ${MAX_COMPARED_BUILD_TAGS} build tags is ${digest}; ${
+        builds.length - MAX_COMPARED_BUILD_TAGS
       } older ones were not compared`,
     );
   }
@@ -383,9 +371,6 @@ async function resolveImage(args: ResolveArgsT, ctx: Ctx, hooks: TestHooks) {
   return { dataHandles: [h] };
 }
 
-// ---------------------------------------------------------------- model
-
-/** The `@dmc/forgejo/registry` model type. */
 export const model = {
   type: "@dmc/forgejo/registry",
   version: "2026.12.22.2",

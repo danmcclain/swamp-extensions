@@ -34,10 +34,10 @@ async function sha(text: string): Promise<string> {
   ).join("");
 }
 
-/** A fake registry: tag → manifest text. `over` answers a path first. */
 function fakeRegistry(
-  tags: Record<string, string>,
-  over: (url: URL, method: string) => Response | undefined = () => undefined,
+  manifestByTag: Record<string, string>,
+  overrideResponse: (url: URL, method: string) => Response | undefined = () =>
+    undefined,
   pageSize = 100,
 ) {
   const calls: string[] = [];
@@ -48,7 +48,7 @@ function fakeRegistry(
     assert(["GET", "HEAD"].includes(method), "the type only reads");
     assertEquals(init.redirect, "manual");
     calls.push(`${method} ${url.pathname}${url.search}`);
-    const o = over(url, method);
+    const o = overrideResponse(url, method);
     if (o) return o;
     const auth = (init.headers as Record<string, string>)["Authorization"];
     if (url.pathname === "/v2/token") {
@@ -58,7 +58,7 @@ function fakeRegistry(
     }
     if (auth !== `Bearer ${ANON}`) return new Response("{}", { status: 401 });
     if (url.pathname === `/v2/${IMAGE}/tags/list`) {
-      const all = Object.keys(tags).sort();
+      const all = Object.keys(manifestByTag).sort();
       const last = url.searchParams.get("last");
       const rest = last ? all.filter((t) => t > last) : all;
       const page = rest.slice(0, pageSize);
@@ -69,7 +69,7 @@ function fakeRegistry(
       });
     }
     const m = url.pathname.match(/\/manifests\/(.+)$/);
-    const text = m ? tags[m[1]] : undefined;
+    const text = m ? manifestByTag[m[1]] : undefined;
     if (text === undefined) {
       return new Response('{"errors":[{"code":"MANIFEST_UNKNOWN"}]}', {
         status: 404,
@@ -101,8 +101,6 @@ async function run(
   assertEquals(w.length, 1);
   return { name: w[0].name, data: w[0].data as Record<string, unknown> };
 }
-
-// ----------------------------------------------------------- resolveImage
 
 Deno.test("resolveImage: digest, build tag and commit of the moving tag", async () => {
   const f = fakeRegistry({
@@ -230,10 +228,13 @@ Deno.test("resolveImage: a call that fails for a short time is made again", asyn
       throw new TypeError("connection reset");
     },
   ];
-  // Each kind of call: token, manifest, tag list, build tag.
-  for (
-    const part of ["/v2/token", "/manifests/testing", "/tags/list", NEW]
-  ) {
+  const callPaths = {
+    token: "/v2/token",
+    manifest: "/manifests/testing",
+    tagList: "/tags/list",
+    buildTag: NEW,
+  };
+  for (const [kind, part] of Object.entries(callPaths)) {
     let n = 0;
     const waits: number[] = [];
     const f = fakeRegistry(
@@ -241,8 +242,8 @@ Deno.test("resolveImage: a call that fails for a short time is made again", asyn
       (url) => url.pathname.endsWith(part) ? failures[n++]?.() : undefined,
     );
     const r = await run(f.fetcher, {}, undefined, waits);
-    assertEquals(r.data.buildTag, NEW, part);
-    assertEquals(waits, [1_000, 4_000, 10_000], part);
+    assertEquals(r.data.buildTag, NEW, kind);
+    assertEquals(waits, [1_000, 4_000, 10_000], kind);
   }
 });
 
@@ -322,8 +323,6 @@ Deno.test("resolveImage: an http address is refused before any call", async () =
   );
   assertEquals(f.calls, []);
 });
-
-// ----------------------------------------------------------- arguments
 
 Deno.test("arguments: image, tag and pattern rules", () => {
   for (
