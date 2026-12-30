@@ -9,6 +9,42 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.30.1 (2026-12-30)
+
+Bug fixes, and cleaner code comments. No method, argument or data field is
+added, removed or renamed.
+
+- The node snapshot methods (`snapshotVm`, `rollbackVm`, `deleteVmSnapshot`,
+  `snapshotCt`, `rollbackCt`, `deleteCtSnapshot`) now refuse a snapshot name of
+  1 character. Proxmox needs 2 to 40 characters, so it refused such a name only
+  after the method had started. The vm `snapshot-name-valid` check uses the same
+  rule.
+- Node `listGuests` no longer reports a link-local address (`169.254.*`) as the
+  IP of a VM or a CT. It now reports the next address, as vm `lookup` does.
+- The guest agent IP wait of vm `lookup`, `start` and `sync` now stops at once
+  on an error that a retry cannot fix: a `caCert` that is not PEM, a failed
+  certificate check, or a refused token (HTTP 4xx). The error gives the cause.
+  Before, the method tried again until `waitSeconds` were over, and then said
+  only that no IP came. No answer from Proxmox and guest agent errors (HTTP 5xx,
+  for example "QEMU guest agent is not running") still cause a retry. When the
+  agent gives no IP in time, `start` fails and `lookup` and `sync` record no IP,
+  as before.
+- When node `ensureSnapshotAccess` or `ensureTokenAccess` is blocked by a role
+  that it must not change, its record no longer shows a planned `updateRole`. It
+  shows the role as present, and the blockers give the reason. A planned
+  `updateRole` now shows only with `updateRoles: true`, for a role that is not
+  built in and has no extra privileges.
+- When the update of community-script `safeUpdate` fails with `snapshot: false`,
+  the log no longer says "will roll back". It says that no snapshot exists to
+  roll back. The method did not roll back before either.
+- The `sshKeys` argument of vm `createFromImage` and `configureCloudInit` now
+  asks for plain SSH public keys. Before, the text said "URL-encoded", but the
+  method encodes the keys itself, so an encoded key was encoded twice.
+- The update record of community-script `safeUpdate` now describes its
+  `snapshot` and `snapshotTaken` fields.
+- Comments that only repeated the code are removed. Some types and names now
+  show what a comment said before.
+
 ## 2026.12.29.1 (2026-12-29)
 
 Fixes for vm `delete` with `waitForClonesSeconds`. Its arguments do not change,
