@@ -1,0 +1,30 @@
+id: b3a96fb3-b0fd-43c2-95a8-106054e8a4d9
+name: audit-comments
+description: >-
+  Review every comment in one extension's code, not only a release's change, on
+  the laptop. It only reports: the findings are swamp data (comment-audit) and
+  are not part of a release review. The reviewer's claude login comes from the
+  1Password vault infra (item "Claude token").
+tags: {}
+vaults: [infra]
+inputs:
+  properties:
+    extension:
+      type: string
+      description: The extension's folder, for example forgejo
+  required: ["extension"]
+jobs:
+  - name: audit
+    description: Review all the comments of one extension
+    steps:
+      - name: comments
+        description: Review every comment with a separate read-only claude process
+        task:
+          type: behavior
+          behaviorType: "@dmc/release-review"
+          behaviorName: release-review-${{ inputs.extension }}
+          methodName: auditComments
+          inputs:
+            extension: ${{ inputs.extension }}
+            claudeToken: ${{ vault.get("infra", "Claude token/credential") }}
+version: 1

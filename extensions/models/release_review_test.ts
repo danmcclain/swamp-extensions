@@ -264,3 +264,14 @@ Deno.test("the comment reviewer's token is sensitive too", () => {
   assert.equal(args.shape.claudeToken.meta()?.sensitive, true);
   assert.deepEqual(args.parse({ extension: "patch" }), { extension: "patch" });
 });
+
+Deno.test("auditComments needs no release, and its token is sensitive", () => {
+  const args = model.methods.auditComments.arguments;
+  assert.equal(args.shape.claudeToken.meta()?.sensitive, true);
+  assert.deepEqual(args.parse({ extension: "patch" }), {
+    extension: "patch",
+    base: "origin/main",
+  });
+  assert.throws(() => args.parse({ extension: "../x" }));
+  assert.ok(model.resources["comment-audit"]);
+});

@@ -554,19 +554,78 @@ async function prepare(
   };
 }
 
-/** The change since the last published version, as a file for the reviewer. */
-async function writeDiff(c: Candidate, path: string) {
+/** git's empty tree: a diff from it shows every line of the folder as added. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** The change in one extension's folder, as a file for the reviewer. */
+async function writeDiff(
+  extension: string,
+  since: string,
+  commit: string,
+  path: string,
+) {
   const diff = await git(
     "diff",
     "--text",
     "--no-textconv",
     "--no-ext-diff",
-    c.since,
-    c.commit,
+    since,
+    commit,
     "--",
-    `:/${c.extension}/`,
+    `:/${extension}/`,
   );
   await Deno.writeTextFile(path, diff);
+}
+
+/** Asks the comment reviewer about the comments in `since..commit`, and logs
+ *  what to change. */
+async function askComments(
+  w: {
+    extension: string;
+    commit: string;
+    since: string;
+    base: string;
+    what: string;
+  },
+  claudeToken: string | undefined,
+  context: Ctx,
+) {
+  // From main, as the review prompt is: a branch cannot change how it is judged.
+  const prompt = await show(w.base, COMMENT_PROMPT) ??
+    await show(w.commit, COMMENT_PROMPT);
+  if (!prompt) throw new Error(`${COMMENT_PROMPT} is missing`);
+  const { answer, ...usage } = await withTree(w.commit, async (tree) => {
+    await writeDiff(w.extension, w.since, w.commit, `${tree}/COMMENTS.diff`);
+    return await ask<{ findings: CommentFinding[] }>(
+      tree,
+      `${prompt}\n\nExtension: ${w.extension}/, ${w.what}\n` +
+        `Diff file: COMMENTS.diff\n`,
+      context.signal,
+      claudeToken,
+      COMMENT_ANSWER,
+    );
+  });
+  const findings = checkComments(w.extension, answer.findings);
+  for (const f of findings.filter((f) => f.verdict !== "keep")) {
+    context.logger.info("[{verdict}] {where} {reason} Fix: {fix}", {
+      verdict: f.verdict,
+      where: `${f.file}:${f.line}`,
+      reason: f.reason,
+      fix: f.fix,
+    });
+  }
+  context.logger.info("{count} comment(s), {keep} kept", {
+    count: findings.length,
+    keep: findings.filter((f) => f.verdict === "keep").length,
+  });
+  return {
+    extension: w.extension,
+    commit: w.commit,
+    model: MODEL,
+    reviewedAt: new Date().toISOString(),
+    findings,
+    ...usage,
+  };
 }
 
 async function prepared(extension: string, context: Ctx): Promise<Candidate> {
@@ -583,49 +642,60 @@ async function comments(
 ) {
   useRepo(context.repoDir);
   const c = await prepared(extension, context);
-  // From main, as the review prompt is: a branch cannot change how it is judged.
-  const prompt = await show(c.base, COMMENT_PROMPT) ??
-    await show(c.commit, COMMENT_PROMPT);
-  if (!prompt) throw new Error(`${COMMENT_PROMPT} is missing`);
-  const { answer, ...usage } = await withTree(c.commit, async (tree) => {
-    await writeDiff(c, `${tree}/COMMENTS.diff`);
-    return await ask<{ findings: CommentFinding[] }>(
-      tree,
-      `${prompt}\n\nExtension: ${extension}/ (${c.name}), version ` +
-        `${c.from ?? "none"} -> ${c.to}\nDiff file: COMMENTS.diff\n`,
-      context.signal,
-      claudeToken,
-      COMMENT_ANSWER,
-    );
-  });
-  const findings = checkComments(extension, answer.findings);
-  for (const f of findings.filter((f) => f.verdict !== "keep")) {
-    context.logger.info("[{verdict}] {where} {reason} Fix: {fix}", {
-      verdict: f.verdict,
-      where: `${f.file}:${f.line}`,
-      reason: f.reason,
-      fix: f.fix,
-    });
-  }
-  context.logger.info("{count} comment(s), {keep} kept", {
-    count: findings.length,
-    keep: findings.filter((f) => f.verdict === "keep").length,
-  });
+  const result = await askComments(
+    {
+      extension,
+      commit: c.commit,
+      since: c.since,
+      base: c.base,
+      what: `${c.name}, version ${c.from ?? "none"} -> ${c.to}`,
+    },
+    claudeToken,
+    context,
+  );
   return {
     dataHandles: [
       await context.writeResource(
         "comments",
         "comments",
         {
-          extension,
-          commit: c.commit,
+          ...result,
           sourceHash: c.sourceHash,
-          model: MODEL,
-          reviewedAt: new Date().toISOString(),
-          findings,
-          ...usage,
         } satisfies Comments,
       ),
+    ],
+  };
+}
+
+/** Every comment in the extension's folder at HEAD, not only the changed ones.
+ *  Its own data: a release record never uses it. */
+async function auditComments(
+  { extension, base, claudeToken }: {
+    extension: string;
+    base: string;
+    claudeToken?: string;
+  },
+  context: Ctx,
+) {
+  useRepo(context.repoDir);
+  const commit = (await git("rev-parse", "HEAD")).trim();
+  if (!(await git("ls-tree", "--name-only", commit, `${extension}/`)).trim()) {
+    throw new Error(`${extension}/ is not in ${commit.slice(0, 12)}`);
+  }
+  const result = await askComments(
+    {
+      extension,
+      commit,
+      since: EMPTY_TREE,
+      base,
+      what: "all of its code: every comment counts as added",
+    },
+    claudeToken,
+    context,
+  );
+  return {
+    dataHandles: [
+      await context.writeResource("comment-audit", "comment-audit", result),
     ],
   };
 }
@@ -646,7 +716,7 @@ async function review(
     });
 
   const { answer, ...usage } = await withTree(c.commit, async (tree) => {
-    await writeDiff(c, `${tree}/REVIEW.diff`);
+    await writeDiff(extension, c.since, c.commit, `${tree}/REVIEW.diff`);
     return await ask<{ dimensions: Dimension[]; findings: Finding[] }>(
       tree,
       `${prompt}\n\nExtension: ${extension}/ (${c.name}), version ` +
@@ -780,6 +850,13 @@ export const model = {
       lifetime: "infinite",
       garbageCollection: 50,
     },
+    "comment-audit": {
+      description:
+        "A comment review of all the code of an extension, not only a release's change",
+      schema: CommentsSchema.omit({ sourceHash: true }),
+      lifetime: "infinite",
+      garbageCollection: 20,
+    },
     review: {
       description: "The verdicts and findings, passed or not, with the cost",
       schema: ReviewSchema,
@@ -815,6 +892,20 @@ export const model = {
           ),
       }),
       execute: comments,
+    },
+    auditComments: {
+      description:
+        "Review every comment in an extension's folder at HEAD with a separate read-only claude process; it only reports",
+      arguments: z.object({
+        extension: extensionArg,
+        base: z.string().regex(/^[A-Za-z0-9]/).default("origin/main")
+          .describe("The branch that the comment prompt comes from"),
+        claudeToken: z.string().min(1).optional().meta({ sensitive: true })
+          .describe(
+            "The reviewer's login (from `claude setup-token`), for this process only. Without it, claude uses the login of the shell",
+          ),
+      }),
+      execute: auditComments,
     },
     review: {
       description:
