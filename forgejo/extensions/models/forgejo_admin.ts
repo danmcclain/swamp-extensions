@@ -20,9 +20,9 @@ import { z } from "npm:zod@4";
 import {
   type ApiUserT,
   type Fetcher,
+  ForgejoAdminConnectionArgs,
   ForgejoClient,
   type ForgejoConnection,
-  ForgejoConnectionArgs,
   generatePassword,
   getTokenUser,
   getUser,
@@ -1797,7 +1797,7 @@ async function ensureMergeStyles(
 export const model = {
   type: "@dmc/forgejo/admin",
   version: "2026.12.11.1",
-  globalArguments: ForgejoConnectionArgs,
+  globalArguments: ForgejoAdminConnectionArgs,
   upgrades: [
     {
       toVersion: "2026.11.28.1",

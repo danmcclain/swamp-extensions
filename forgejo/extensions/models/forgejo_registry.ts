@@ -16,8 +16,8 @@
  */
 import { z } from "npm:zod@4";
 import {
+  ApiUrlArg,
   type Fetcher,
-  ForgejoConnectionArgs,
   redact,
   validateConnection,
 } from "./lib/forgejo.ts";
@@ -44,7 +44,7 @@ type Sleep = (ms: number) => Promise<void>;
 
 /** Global arguments: the server only. There is no token. */
 export const RegistryGlobalArgs = z.object({
-  apiUrl: ForgejoConnectionArgs.shape.apiUrl,
+  apiUrl: ApiUrlArg,
 });
 type RegistryGlobals = z.infer<typeof RegistryGlobalArgs>;
 

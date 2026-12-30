@@ -12,23 +12,21 @@
  */
 import { z } from "npm:zod@4";
 
-/** Global arguments of every `@dmc/forgejo` type. */
-export const ForgejoConnectionArgs = z.object({
-  apiUrl: z.string().describe(
-    "Forgejo base URL, e.g. https://forgejo.example.com (https only, no path, no /api/v1, no credentials)",
-  ),
+export const ApiUrlArg = z.string().describe(
+  "Forgejo base URL, e.g. https://forgejo.example.com (https only, no path, no /api/v1, no credentials)",
+);
+
+export const ForgejoAdminConnectionArgs = z.object({
+  apiUrl: ApiUrlArg,
   token: z.string().describe(
     "Forgejo access token of a site administrator (needs write:admin, write:repository and read:user). Wire it from a vault.",
   ).meta({ sensitive: true }),
 });
 
-/** The connection arguments as the methods see them. */
-export type ForgejoConnection = z.infer<typeof ForgejoConnectionArgs>;
+export type ForgejoConnection = z.infer<typeof ForgejoAdminConnectionArgs>;
 
-/** Global arguments of `@dmc/forgejo/repo`: the same fields, but the token
- *  belongs to a normal account (the type refuses a site administrator's). */
 export const ForgejoUserConnectionArgs = z.object({
-  apiUrl: ForgejoConnectionArgs.shape.apiUrl,
+  apiUrl: ApiUrlArg,
   token: z.string().describe(
     "Forgejo access token of a normal account, never a site administrator (write:repository and read:user for every method; read:repository and read:user for the read-only methods). Wire it from a vault.",
   ).meta({ sensitive: true }),
@@ -38,7 +36,7 @@ export const ForgejoUserConnectionArgs = z.object({
  *  read-only token of the account that owns the runners. The type only reads
  *  Forgejo, so it accepts any account, a site administrator's too. */
 export const ForgejoReadConnectionArgs = z.object({
-  apiUrl: ForgejoConnectionArgs.shape.apiUrl,
+  apiUrl: ApiUrlArg,
   token: z.string().describe(
     "Forgejo access token of the account that owns the runner pool's user-level runners, with read:user only (the type makes GET calls only). Wire it from a vault.",
   ).meta({ sensitive: true }),
@@ -55,13 +53,10 @@ export const SLUG_RE = /^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** A Forgejo access token as Forgejo shows it once: 40 hex characters. */
 export const TOKEN_RE = /^[0-9a-f]{40}$/;
 
-/** Time limit of one API call. */
 const CALL_TIMEOUT_MS = 30_000;
 
-/** Longest error body kept in a message. */
-const MAX_ERROR_TEXT = 300;
+const MAX_ERROR_TEXT_CHARS = 300;
 
-/** Check that apiUrl is an https base URL with no path, query or credentials. */
 export function validateConnection(
   g: { apiUrl?: unknown },
 ): { pass: boolean; errors?: string[] } {
@@ -103,11 +98,12 @@ export function redact(text: string, secrets: string[]): string {
   for (const s of secrets) {
     if (s && s.length >= 8) out = out.split(s).join("[REDACTED]");
   }
-  if (out.length > MAX_ERROR_TEXT) out = out.slice(0, MAX_ERROR_TEXT) + "…";
+  if (out.length > MAX_ERROR_TEXT_CHARS) {
+    out = out.slice(0, MAX_ERROR_TEXT_CHARS) + "…";
+  }
   return out;
 }
 
-/** One answer of the Forgejo API. */
 export interface ApiAnswer {
   status: number;
   body: unknown;
@@ -118,29 +114,24 @@ export interface ApiCall {
   method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   path: string;
   body?: unknown;
-  /** The token to use; the definition's token when not given. */
   token?: string;
   /** Extra secrets to remove from error texts (a password in the body). */
   secrets?: string[];
-  /** Accept header; application/json when not given. */
   accept?: string;
   /** Keep the body as text and do not parse it as JSON. */
   raw?: boolean;
 }
 
-/** The function that makes the HTTP request; tests replace it. */
 export type Fetcher = (
   input: string,
   init: RequestInit,
 ) => Promise<Response>;
 
-/** A Forgejo API client for one definition. */
 export class ForgejoClient {
   readonly #base: string;
   readonly #token: string;
   readonly #fetch: Fetcher;
 
-  /** Make a client; `fetcher` defaults to the global fetch. */
   constructor(g: ForgejoConnection, fetcher?: Fetcher) {
     const check = validateConnection(g);
     if (!check.pass) throw new Error(check.errors!.join("; "));
@@ -150,7 +141,8 @@ export class ForgejoClient {
     this.#fetch = fetcher ?? ((i, init) => fetch(i, init));
   }
 
-  /** Make one call. Returns the status and the parsed JSON body (or null). */
+  /** Make one call. With `raw`, the body is the text. Else it is the parsed
+   *  JSON, the text when it is not JSON, or null when there is no text. */
   async call(c: ApiCall): Promise<ApiAnswer> {
     const token = c.token ?? this.#token;
     const secrets = [this.#token, token, ...(c.secrets ?? [])];
@@ -221,6 +213,10 @@ export function seg(s: string): string {
   return encodeURIComponent(s);
 }
 
+export function encodePath(path: string): string {
+  return path.split("/").map(seg).join("/");
+}
+
 /** The fields of a Forgejo user (`api.User`) that the methods read. */
 export const ApiUser = z.object({
   id: z.number(),
@@ -232,10 +228,8 @@ export const ApiUser = z.object({
   visibility: z.string().optional().default("public"),
 });
 
-/** A Forgejo user as parsed by {@link ApiUser}. */
 export type ApiUserT = z.infer<typeof ApiUser>;
 
-/** Read a user; null when it does not exist. */
 export async function getUser(
   client: ForgejoClient,
   username: string,
@@ -253,7 +247,6 @@ export async function getUser(
   return ApiUser.parse(a.body);
 }
 
-/** Read the user that owns a token (GET /user). */
 export async function getTokenUser(
   client: ForgejoClient,
   token?: string,
@@ -262,8 +255,8 @@ export async function getTokenUser(
   return ApiUser.parse(a.body);
 }
 
-/** Characters of a generated password: letters, digits, `-` and `_`. */
-const PASSWORD_ALPHABET =
+/** 64 characters, one for each value of the 6 bits that generatePassword takes. */
+export const PASSWORD_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /**

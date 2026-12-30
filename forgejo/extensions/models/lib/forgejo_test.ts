@@ -8,6 +8,7 @@ import {
 import {
   ForgejoClient,
   generatePassword,
+  PASSWORD_ALPHABET,
   redact,
   validateConnection,
 } from "./forgejo.ts";
@@ -141,4 +142,9 @@ Deno.test("ForgejoClient keeps a raw body as text and sends the Accept header gi
   const parsed = await c.call({ method: "GET", path: "/x" });
   assertEquals(accept, "application/json");
   assertEquals(parsed.body, 42);
+});
+
+Deno.test("PASSWORD_ALPHABET has 64 different characters", () => {
+  assertEquals(PASSWORD_ALPHABET.length, 64);
+  assertEquals(new Set(PASSWORD_ALPHABET).size, 64);
 });
