@@ -34,7 +34,6 @@ import {
   validateConnection,
 } from "./lib/forgejo.ts";
 
-/** The part of swamp's method context these methods use. */
 interface Ctx {
   globalArgs: ForgejoConnection;
   logger?: unknown;
@@ -50,7 +49,7 @@ interface TestHooks {
   _fetch?: Fetcher;
 }
 
-/** Token scopes ensureUserToken may give. No admin scope, no `all`, no public-only. */
+/** Token scopes ensureUserToken may give. A test keeps admin, `all` and public-only out. */
 export const ALLOWED_TOKEN_SCOPES = [
   "read:activitypub",
   "write:activitypub",
@@ -96,8 +95,7 @@ function client(ctx: Ctx, hooks: TestHooks): ForgejoClient {
   return new ForgejoClient(ctx.globalArgs, hooks._fetch);
 }
 
-/** The caller must be an active site administrator. */
-async function callerBlockers(c: ForgejoClient): Promise<string[]> {
+async function adminCallerBlockers(c: ForgejoClient): Promise<string[]> {
   const me = await getTokenUser(c);
   const b: string[] = [];
   if (!me.is_admin) {
@@ -106,7 +104,6 @@ async function callerBlockers(c: ForgejoClient): Promise<string[]> {
   return b;
 }
 
-/** Blockers for a user that this extension may manage. */
 function managedUserBlockers(u: ApiUserT): string[] {
   const b: string[] = [];
   if (u.is_admin) {
@@ -120,8 +117,6 @@ function managedUserBlockers(u: ApiUserT): string[] {
   if (!u.active) b.push(`${u.login} is not active`);
   return b;
 }
-
-// ---------------------------------------------------------------- ensureUser
 
 const EnsureUserArgs = z.object({
   username: Username,
@@ -178,7 +173,7 @@ async function ensureUser(
     mode: args.dryRun ? "dry run" : "live",
   });
   const c = client(ctx, args);
-  const blockers = await callerBlockers(c);
+  const blockers = await adminCallerBlockers(c);
   const existing = await getUser(c, args.username);
   if (existing) blockers.push(...managedUserBlockers(existing));
 
@@ -299,8 +294,6 @@ async function ensureUser(
   return { dataHandles: handles };
 }
 
-// ---------------------------------------------------------------- ensureRepo
-
 const EnsureRepoArgs = z.object({
   owner: Username.describe("The user that owns the repository"),
   repo: Slug.describe("Repository name"),
@@ -370,7 +363,7 @@ async function ensureRepo(
     mode: args.dryRun ? "dry run" : "live",
   });
   const c = client(ctx, args);
-  const blockers = await callerBlockers(c);
+  const blockers = await adminCallerBlockers(c);
   const owner = await getUser(c, args.owner);
   if (!owner) blockers.push(`user ${args.owner} does not exist`);
   else if (owner.is_admin) {
@@ -513,8 +506,6 @@ async function ensureRepo(
   return { dataHandles: [h] };
 }
 
-// ----------------------------------------------------------- ensureUserToken
-
 const EnsureUserTokenArgs = z.object({
   username: Username.describe("The account that gets the token"),
   tokenName: Slug.describe("Token name, unique for the account"),
@@ -588,7 +579,7 @@ async function ensureUserToken(
     mode: args.dryRun ? "dry run" : "live",
   });
   const c = client(ctx, args);
-  const blockers = await callerBlockers(c);
+  const blockers = await adminCallerBlockers(c);
   const scopes = [...new Set(args.scopes)].sort();
   const user = await getUser(c, args.username);
   if (!user) blockers.push(`user ${args.username} does not exist`);
@@ -659,8 +650,7 @@ async function ensureUserToken(
   }
   const made = parsed.data;
   const secret = made.sha1;
-  /** Delete the new token; say in words whether that worked. */
-  const del = async (): Promise<string> => {
+  const deleteNewTokenAndDescribe = async (): Promise<string> => {
     try {
       const d = await c.call({
         method: "DELETE",
@@ -675,7 +665,9 @@ async function ensureUserToken(
     }
   };
   if (!TOKEN_RE.test(secret)) {
-    throw new Error(`Forgejo gave no valid token; ${await del()}`);
+    throw new Error(
+      `Forgejo gave no valid token; ${await deleteNewTokenAndDescribe()}`,
+    );
   }
   const wrong: string[] = [];
   if (!sameScopes(made.scopes ?? [], scopes)) {
@@ -694,7 +686,9 @@ async function ensureUserToken(
   }
   if (wrong.length) {
     throw new Error(
-      `the new token failed its check (${wrong.join("; ")}); ${await del()}`,
+      `the new token failed its check (${
+        wrong.join("; ")
+      }); ${await deleteNewTokenAndDescribe()}`,
     );
   }
 
@@ -714,7 +708,7 @@ async function ensureUserToken(
     throw new Error(
       `could not store the new token (${
         (err as Error).message
-      }); ${await del()}`,
+      }); ${await deleteNewTokenAndDescribe()}`,
     );
   }
   const recHandle = await ctx.writeResource(
@@ -730,9 +724,6 @@ async function ensureUserToken(
   return { dataHandles: [recHandle, tokenHandle] };
 }
 
-// ------------------------------------------------------- repository fan-out
-
-/** Which repositories of the owner a fan-out method works on. */
 const RepoSelection = z.union([z.literal("all"), z.array(Slug).min(1)])
   .describe(
     'Repository names of the owner, or "all": every repository the owner owns (archived repositories and mirrors are skipped and reported)',
@@ -833,18 +824,14 @@ async function selectRepos(
   return { names: names.sort(), skipped, blockers };
 }
 
-/** The overall status of a fan-out run from its per-repository states. */
-function runStatus(
+function unwrittenRunStatus(
   blocked: boolean,
-  dryRun: boolean,
   changed: boolean,
 ): z.infer<typeof Status> {
   if (blocked) return "blocked";
   if (!changed) return "unchanged";
-  return dryRun ? "planned" : "applied";
+  return "planned";
 }
-
-// -------------------------------------------------------- ensureCollaborator
 
 const EnsureCollaboratorArgs = z.object({
   owner: Username.describe(
@@ -878,7 +865,6 @@ const CollaboratorRecord = z.object({
   checkedAt: z.string(),
 });
 
-/** A collaborator's permission on a repository; null when not a collaborator. */
 async function collaboratorPermission(
   c: ForgejoClient,
   owner: string,
@@ -910,7 +896,7 @@ async function ensureCollaborator(
     mode: args.dryRun ? "dry run" : "live",
   });
   const c = client(ctx, args);
-  const blockers = await callerBlockers(c);
+  const blockers = await adminCallerBlockers(c);
   const user = await getUser(c, args.collaborator);
   if (!user) blockers.push(`user ${args.collaborator} does not exist`);
   else blockers.push(...managedUserBlockers(user));
@@ -947,7 +933,7 @@ async function ensureCollaborator(
   });
 
   if (blockers.length || args.dryRun || !changed) {
-    const status = runStatus(blockers.length > 0, true, changed);
+    const status = unwrittenRunStatus(blockers.length > 0, changed);
     const h = await ctx.writeResource("collaborator", dataName, record(status));
     if (blockers.length) {
       throw new Error(
@@ -998,10 +984,7 @@ async function ensureCollaborator(
   return { dataHandles: [h] };
 }
 
-// ------------------------------------------------------------- ensureUserKey
-
-/** Public SSH key types ensureUserKey accepts. */
-const SSH_KEY_TYPES = [
+const ACCEPTED_SSH_KEY_TYPES = [
   "ssh-ed25519",
   "sk-ssh-ed25519@openssh.com",
   "ecdsa-sha2-nistp256",
@@ -1010,7 +993,6 @@ const SSH_KEY_TYPES = [
   "sk-ecdsa-sha2-nistp256@openssh.com",
 ] as const;
 
-/** One public key line: type, base64 body, optional comment. One line only. */
 const PUBLIC_KEY_RE = /^([a-z0-9@.-]+) ([A-Za-z0-9+/]+={0,3})(?: [^\r\n]*)?$/;
 
 const EnsureUserKeyArgs = z.object({
@@ -1048,7 +1030,7 @@ const ApiKey = z.object({
   verified: z.boolean().optional().default(false),
 });
 
-/** Parse one public key line; throws with the reason (never echoes the text). */
+/** Parse one public key line; throws with the reason. The error never holds the key body or comment. */
 export function parsePublicKey(text: string): { type: string; body: string } {
   const line = text.trim();
   if (/PRIVATE KEY/.test(line)) {
@@ -1060,9 +1042,11 @@ export function parsePublicKey(text: string): { type: string; body: string } {
       "publicKey must be one OpenSSH public key line: <type> <base64> [comment]",
     );
   }
-  if (!(SSH_KEY_TYPES as readonly string[]).includes(m[1])) {
+  if (!(ACCEPTED_SSH_KEY_TYPES as readonly string[]).includes(m[1])) {
     throw new Error(
-      `publicKey type ${m[1]} is not accepted; use ${SSH_KEY_TYPES.join(", ")}`,
+      `publicKey type ${m[1]} is not accepted; use ${
+        ACCEPTED_SSH_KEY_TYPES.join(", ")
+      }`,
     );
   }
   return { type: m[1], body: m[2] };
@@ -1098,7 +1082,7 @@ async function ensureUserKey(
   });
   const parsed = parsePublicKey(args.publicKey);
   const c = client(ctx, args);
-  const blockers = await callerBlockers(c);
+  const blockers = await adminCallerBlockers(c);
   const user = await getUser(c, args.username);
   if (!user) blockers.push(`user ${args.username} does not exist`);
   else blockers.push(...managedUserBlockers(user));
@@ -1174,8 +1158,6 @@ async function ensureUserKey(
   });
   return { dataHandles: [h] };
 }
-
-// ---------------------------------------------------- ensureBranchProtection
 
 /** A required status check context. Forgejo matches each one as a glob and
  *  skips one that does not compile (it only logs an error), so a stray
@@ -1280,7 +1262,6 @@ async function getProtection(
   return ApiProtection.parse(a.body);
 }
 
-/** True when the repository has the branch (an empty repository has none). */
 async function branchExists(
   c: ForgejoClient,
   owner: string,
@@ -1298,18 +1279,15 @@ function sameSet(a: string[] | null | undefined, b: string[]): boolean {
   return sameScopes(a ?? [], b);
 }
 
-/** The status checks Forgejo enforces for a rule: none when they are off. */
 function activeChecks(p: ApiProtectionT | null): string[] {
   return p?.enable_status_check ? p.status_check_contexts ?? [] : [];
 }
 
-/** The settings that differ between Forgejo's rule and the wanted one.
- *  `checks` is the wanted status check list of this repository, or
- *  undefined when the run keeps the status checks. */
+/** `wantedChecks` is undefined when the run keeps the status checks. */
 function protectionChanges(
   have: ApiProtectionT | null,
   want: EnsureBranchProtectionArgsT,
-  checks: string[] | undefined,
+  wantedChecks: string[] | undefined,
 ): string[] {
   if (!have) return ["createRule"];
   const out: string[] = [];
@@ -1348,10 +1326,10 @@ function protectionChanges(
       !sameSet(have.approvals_whitelist_username, want.approvalsAllowlist)
     ) out.push("approvalsAllowlist");
   }
-  if (checks !== undefined) {
-    const on = checks.length > 0;
+  if (wantedChecks !== undefined) {
+    const on = wantedChecks.length > 0;
     if (have.enable_status_check !== on) out.push("statusChecksOn");
-    if (on && !sameSet(have.status_check_contexts, checks)) {
+    if (on && !sameSet(have.status_check_contexts, wantedChecks)) {
       out.push("statusChecks");
     }
   }
@@ -1406,7 +1384,7 @@ async function ensureBranchProtection(
     mode: args.dryRun ? "dry run" : "live",
   });
   const c = client(ctx, args);
-  const blockers = await callerBlockers(c);
+  const blockers = await adminCallerBlockers(c);
   if (args.directPush === "allowlist" && args.pushAllowlist.length === 0) {
     blockers.push(
       "directPush allowlist needs at least one user in pushAllowlist",
@@ -1502,7 +1480,7 @@ async function ensureBranchProtection(
   });
 
   if (blockers.length || args.dryRun || !changed) {
-    const status = runStatus(blockers.length > 0, true, changed);
+    const status = unwrittenRunStatus(blockers.length > 0, changed);
     const h = await ctx.writeResource("protection", dataName, record(status));
     if (blockers.length) {
       throw new Error(
@@ -1567,8 +1545,6 @@ async function ensureBranchProtection(
   return { dataHandles: [h] };
 }
 
-// --------------------------------------------------------- ensureMergeStyles
-
 /** Merge styles of a Forgejo pull request, as default_merge_style names them. */
 const MERGE_STYLES = [
   "merge",
@@ -1579,7 +1555,6 @@ const MERGE_STYLES = [
 ] as const;
 type MergeStyle = typeof MERGE_STYLES[number];
 
-/** The repository field that allows each merge style. */
 const MERGE_STYLE_FIELD: Record<MergeStyle, string> = {
   "merge": "allow_merge_commits",
   "rebase": "allow_rebase",
@@ -1653,7 +1628,6 @@ async function getMergeSettings(
   return ApiMergeSettings.parse(a.body);
 }
 
-/** The repository fields that differ from the wanted merge settings. */
 function mergeChanges(
   have: ApiMergeSettingsT,
   want: EnsureMergeStylesArgsT,
@@ -1678,7 +1652,6 @@ function mergeChanges(
   return out;
 }
 
-/** The PATCH body: every merge style field, the default, and the optional ones. */
 function mergeBody(want: EnsureMergeStylesArgsT): Record<string, unknown> {
   const body: Record<string, unknown> = {
     default_merge_style: want.defaultStyle,
@@ -1707,7 +1680,7 @@ async function ensureMergeStyles(
     mode: args.dryRun ? "dry run" : "live",
   });
   const c = client(ctx, args);
-  const blockers = await callerBlockers(c);
+  const blockers = await adminCallerBlockers(c);
   if (!args.styles.includes(args.defaultStyle)) {
     blockers.push(`defaultStyle ${args.defaultStyle} is not in styles`);
   }
@@ -1748,7 +1721,7 @@ async function ensureMergeStyles(
   });
 
   if (blockers.length || args.dryRun || !changed) {
-    const status = runStatus(blockers.length > 0, true, changed);
+    const status = unwrittenRunStatus(blockers.length > 0, changed);
     const h = await ctx.writeResource("mergeStyles", dataName, record(status));
     if (blockers.length) {
       throw new Error(
@@ -1791,9 +1764,6 @@ async function ensureMergeStyles(
   return { dataHandles: [h] };
 }
 
-// --------------------------------------------------------------------- model
-
-/** The `@dmc/forgejo/admin` model. */
 export const model = {
   type: "@dmc/forgejo/admin",
   version: "2026.12.11.1",
@@ -1901,7 +1871,7 @@ export const model = {
         const g = context.globalArgs;
         if (hasUnresolvedConnection(g)) return { pass: true };
         try {
-          const b = await callerBlockers(new ForgejoClient(g));
+          const b = await adminCallerBlockers(new ForgejoClient(g));
           return b.length ? { pass: false, errors: b } : { pass: true };
         } catch (err) {
           return {

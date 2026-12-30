@@ -7,7 +7,7 @@ import {
   assertStringIncludes,
 } from "jsr:@std/assert@1";
 import { createModelTestContext } from "jsr:@systeminit/swamp-testing@0.20260604.20";
-import { model } from "./forgejo_admin.ts";
+import { ALLOWED_TOKEN_SCOPES, model } from "./forgejo_admin.ts";
 import type { Fetcher } from "./lib/forgejo.ts";
 
 const ADMIN_TOKEN = "a".repeat(40);
@@ -43,7 +43,6 @@ interface Call {
   body: unknown;
 }
 
-/** An in-memory Forgejo with the routes the methods use. */
 class FakeForgejo {
   users = new Map<string, FakeUser>();
   tokens: FakeToken[] = [];
@@ -61,9 +60,6 @@ class FakeForgejo {
   >();
   collaborators = new Map<string, Map<string, string>>();
   protections = new Map<string, Record<string, unknown>>();
-  /** Fault switch: drop merge allowlist users on write. */
-  dropMergeAllowlist = false;
-  dropApprovalsAllowlist = false;
   keys = new Map<
     string,
     {
@@ -76,9 +72,12 @@ class FakeForgejo {
   >();
   calls: Call[] = [];
   nextId = 100;
-  /** Fault switches for tests. */
-  ignoreRestricted = false;
-  tokenAnswersAs?: string;
+  faults = {
+    dropMergeAllowlist: false,
+    dropApprovalsAllowlist: false,
+    ignoreRestricted: false,
+    otherTokensAnswerAs: undefined as string | undefined,
+  };
   hasActionsDefault = false;
 
   constructor() {
@@ -123,10 +122,16 @@ class FakeForgejo {
       new Response(b === undefined ? null : JSON.stringify(b), { status });
     const token = this.tokens.find((t) => `token ${t.sha1}` === auth);
     if (!token) return json(401, { message: "unauthorized" });
-    const caller = this.users.get(this.tokenAnswersAs ?? token.owner)!;
+    const caller = this.users.get(token.owner)!;
     let m: RegExpMatchArray | null;
 
-    if (method === "GET" && path === "/user") return json(200, caller);
+    if (method === "GET" && path === "/user") {
+      const other = this.faults.otherTokensAnswerAs;
+      if (other && token.sha1 !== ADMIN_TOKEN) {
+        return json(200, this.users.get(other)!);
+      }
+      return json(200, caller);
+    }
     if (method === "GET" && (m = path.match(/^\/users\/([^/]+)$/))) {
       const u = this.users.get(decodeURIComponent(m[1]));
       return u ? json(200, u) : json(404, { message: "not found" });
@@ -137,7 +142,7 @@ class FakeForgejo {
     if (method === "POST" && path === "/admin/users") {
       const b = body as Record<string, unknown>;
       const u = this.addUser(String(b.username), {
-        restricted: !this.ignoreRestricted && Boolean(b.restricted),
+        restricted: !this.faults.ignoreRestricted && Boolean(b.restricted),
         visibility: String(b.visibility),
       });
       return json(201, u);
@@ -146,7 +151,7 @@ class FakeForgejo {
       const u = this.users.get(m[1]);
       if (!u) return json(404);
       const b = body as Record<string, unknown>;
-      if (!this.ignoreRestricted) u.restricted = Boolean(b.restricted);
+      if (!this.faults.ignoreRestricted) u.restricted = Boolean(b.restricted);
       u.visibility = String(b.visibility);
       u.max_repo_creation = Number(b.max_repo_creation);
       u.allow_create_organization = Boolean(b.allow_create_organization);
@@ -248,8 +253,10 @@ class FakeForgejo {
       if (!this.repos.has(key)) return json(404);
       const b = (body ?? {}) as Record<string, unknown>;
       const fix = (r: Record<string, unknown>) => {
-        if (this.dropMergeAllowlist) r.merge_whitelist_usernames = [];
-        if (this.dropApprovalsAllowlist) r.approvals_whitelist_username = [];
+        if (this.faults.dropMergeAllowlist) r.merge_whitelist_usernames = [];
+        if (this.faults.dropApprovalsAllowlist) {
+          r.approvals_whitelist_username = [];
+        }
         if (r.enable_push === false) r.enable_push_whitelist = false;
         return r;
       };
@@ -326,8 +333,6 @@ function setup() {
   const t = createModelTestContext({ globalArgs });
   return { fj, ...t, context: t.context as unknown as Ctx };
 }
-
-// ------------------------------------------------------------------ ensureUser
 
 const userArgs = {
   username: "runner-pool-testing",
@@ -477,7 +482,7 @@ Deno.test("ensureUser blocks when the token is not a site administrator", async 
 
 Deno.test("ensureUser fails when the check after the run differs, password kept", async () => {
   const { fj, context, getWrittenResources } = setup();
-  fj.ignoreRestricted = true;
+  fj.faults.ignoreRestricted = true;
   await assertRejects(
     () =>
       model.methods.ensureUser.execute(
@@ -487,7 +492,6 @@ Deno.test("ensureUser fails when the check after the run differs, password kept"
     Error,
     "restricted is false",
   );
-  // The password of the new account is stored before the check.
   assertEquals(getWrittenResources().map((x) => x.specName), ["password"]);
 });
 
@@ -501,8 +505,6 @@ Deno.test("ensureUser schema refuses bad usernames", () => {
   }
   assert(s.safeParse(userArgs).data?.dryRun, "dry run is the default");
 });
-
-// ------------------------------------------------------------------ ensureRepo
 
 const repoArgs = {
   owner: "runner-pool-testing",
@@ -593,13 +595,25 @@ Deno.test("ensureRepo refuses an admin owner", async () => {
   assertEquals(getWrittenResources()[0].data.status, "blocked");
 });
 
-// ------------------------------------------------------------- ensureUserToken
-
 const tokenArgs = {
   username: "runner-pool-testing",
   tokenName: "runner-registration",
   scopes: ["write:user" as const],
 };
+
+Deno.test("ALLOWED_TOKEN_SCOPES has no admin, all or public-only scope", () => {
+  for (const scope of ALLOWED_TOKEN_SCOPES as readonly string[]) {
+    assertFalse(scope.includes("admin"), scope);
+    assertFalse(scope === "all" || scope === "public-only", scope);
+  }
+  const s = model.methods.ensureUserToken.arguments;
+  for (const scope of ["write:admin", "read:admin", "all", "public-only"]) {
+    assertFalse(
+      s.safeParse({ ...tokenArgs, scopes: [scope] }).success,
+      scope,
+    );
+  }
+});
 
 Deno.test("ensureUserToken makes, checks and stores the token", async () => {
   const { fj, context, getWrittenResources } = setup();
@@ -610,7 +624,6 @@ Deno.test("ensureUserToken makes, checks and stores the token", async () => {
   );
   const made = fj.tokens.find((t) => t.owner === "runner-pool-testing")!;
   assertEquals(made.scopes, ["write:user"]);
-  // The new token was used once, for GET /user.
   const used = fj.calls.filter((c) => c.auth === `token ${made.sha1}`);
   assertEquals(used.map((c) => `${c.method} ${c.path}`), ["GET /user"]);
 
@@ -673,23 +686,7 @@ Deno.test("ensureUserToken deletes the new token when its check fails", async ()
   const { fj, context, getWrittenResources } = setup();
   fj.addUser("runner-pool-testing");
   fj.addUser("someone-else");
-  // GET /user answers as another user for every token (a broken server).
-  const orig = fj.fetcher;
-  fj.fetcher = async (input, init) => {
-    const auth = new Headers(init.headers).get("Authorization");
-    if (
-      new URL(input).pathname === "/api/v1/user" &&
-      auth !== `token ${ADMIN_TOKEN}`
-    ) {
-      fj.tokenAnswersAs = "someone-else";
-      try {
-        return await orig(input, init);
-      } finally {
-        fj.tokenAnswersAs = undefined;
-      }
-    }
-    return orig(input, init);
-  };
+  fj.faults.otherTokensAnswerAs = "someone-else";
   await assertRejects(
     () =>
       model.methods.ensureUserToken.execute(
@@ -807,8 +804,6 @@ Deno.test("ensureUserToken dry run plans and writes nothing", async () => {
   assertEquals(fj.writes(), []);
   assertEquals(getWrittenResources()[0].data.status, "planned");
 });
-
-// --------------------------------------------------------- ensureCollaborator
 
 function withRepo(
   fj: FakeForgejo,
@@ -1000,8 +995,6 @@ Deno.test("ensureCollaborator refuses an admin collaborator", async () => {
   assertEquals(fj.writes(), []);
 });
 
-// -------------------------------------------------------------- ensureUserKey
-
 const PUB =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBodyOnly0123456789abcdefABCDEF";
 
@@ -1135,8 +1128,6 @@ Deno.test("ensureUserKey refuses an admin account", async () => {
   );
   assertEquals(fj.writes(), []);
 });
-
-// ----------------------------------------------------- ensureBranchProtection
 
 const protArgs = {
   owner: "dmc",
@@ -1422,7 +1413,7 @@ Deno.test("ensureBranchProtection needs read access for an approvals allowlist u
 Deno.test("ensureBranchProtection fails when Forgejo drops approvals allowlist users", async () => {
   const { fj, context, getWrittenResources } = setup();
   withRepo(fj, "dmc", "ai-infra");
-  fj.dropApprovalsAllowlist = true;
+  fj.faults.dropApprovalsAllowlist = true;
   fj.addUser("reviewer");
   fj.collaborators.set("dmc/ai-infra", new Map([["reviewer", "write"]]));
   await assertRejects(
@@ -1455,8 +1446,6 @@ Deno.test("ensureBranchProtection schema refuses bad approvals and status check 
     A.safeParse({ ...base, statusChecks: { "ai-infra": [""] } }).success,
   );
   assertFalse(A.safeParse({ ...base, approvalsAllowlist: ["Not Ok"] }).success);
-  // Forgejo skips a context glob that does not compile, so refuse the
-  // characters that can break one.
   for (const bad of ["images [x", "a{b", "a\\b", "a\nb", "a]"]) {
     assertFalse(
       A.safeParse({ ...base, statusChecks: { "ai-infra": [bad] } }).success,
@@ -1641,7 +1630,7 @@ Deno.test("ensureBranchProtection fails when Forgejo drops allowlist users", asy
   const { fj, context, getWrittenResources } = setup();
   withRepo(fj, "dmc", "ai-infra");
   withRepo(fj, "dmc", "swamp-extensions");
-  fj.dropMergeAllowlist = true;
+  fj.faults.dropMergeAllowlist = true;
   await assertRejects(
     () =>
       model.methods.ensureBranchProtection.execute(
@@ -1653,8 +1642,6 @@ Deno.test("ensureBranchProtection fails when Forgejo drops allowlist users", asy
   );
   assertEquals(getWrittenResources(), []);
 });
-
-// ---------------------------------------------------------- ensureMergeStyles
 
 const mergeArgs = {
   owner: "dmc",
