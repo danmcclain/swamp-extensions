@@ -106,13 +106,21 @@ number cannot be used again, so do live tests before it.
    git push origin reviews
    ```
 
-The workflow uses your own `swamp` and `claude` logins, and has three steps:
+The workflow uses your own `swamp` and `claude` logins, and has four steps:
 
 - `prepare` checks the release rules and does swamp's dry run.
+- `comments` starts a separate `claude` process with read access only. It gives
+  each comment that the change adds or changes a verdict: `remove` (it repeats
+  the code or is out of date), `fix-code` (it explains code that should change
+  instead), `encode` (a rule that a type, test or check can enforce) or `keep`
+  (a fact, a decision or a header that the code cannot show). It only reports,
+  and never stops a release; its prompt is `scripts/release/comment-prompt.md`.
 - `review` starts a separate `claude` process with read access only. It reviews
   the change since the last published version against swamp's review topics.
-- `record` adds the result to the local branch `reviews`. A critical or high
-  finding fails here; a medium one only shows in the pull request.
+  It does not see the comment findings.
+- `record` adds the result, with the comment findings, to the local branch
+  `reviews`. A critical or high finding fails here; a medium one and the comment
+  findings only show in the pull request.
 
 **A stopped review stays stopped until the code changes.** The workflow refuses
 to review the same code again, because a second reviewer can miss what the first
@@ -129,7 +137,7 @@ An agent never runs `accept` without dmc's own words for the reason. Push
 
 The reviewer's `claude` login comes from the 1Password vault `infra` (item
 `Claude token`, made with `claude setup-token`). The workflow reads it, and
-only the `claude` process of the `review` step gets it, as
+only the `claude` processes of the `comments` and `review` steps get it, as
 `CLAUDE_CODE_OAUTH_TOKEN`. So the review works from any shell, an agent's too:
 1Password asks you to approve each swamp process that reads it. The vault needs
 `@swamp/1password`, which this repository's lockfile pulls in; run

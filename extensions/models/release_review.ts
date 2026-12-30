@@ -1,9 +1,11 @@
 /**
  * `@dmc/release-review`: reviews one extension of this repository before its
  * release. Only for this repository; it is not published. The workflow
- * `review-release` runs the three methods in order:
+ * `review-release` runs four methods in order:
  *
  * - `prepare` checks the release rules and does swamp's dry run.
+ * - `comments` asks a separate claude process about each comment that the
+ *   change adds or changes. It only reports, and never stops a release.
  * - `review` starts a separate claude process and saves its verdicts.
  * - `record` adds the review to the local `reviews` branch, passed or not, and
  *   fails when it did not pass.
@@ -26,6 +28,7 @@
  */
 import { z } from "npm:zod@4";
 import {
+  type CommentFinding,
   compareVersions,
   type Dimension,
   type DryRun,
@@ -53,6 +56,7 @@ const TIMEOUT_MS = 30 * 60_000;
 const GUIDE =
   ".claude/skills/swamp/references/extension/references/adversarial-review.md";
 const PROMPT = "scripts/release/review-prompt.md";
+const COMMENT_PROMPT = "scripts/release/comment-prompt.md";
 
 const FindingSchema = z.object({
   severity: z.enum(["critical", "high", "medium"]),
@@ -62,6 +66,30 @@ const FindingSchema = z.object({
   summary: z.string(),
   scenario: z.string(),
 });
+
+const COMMENT_VERDICTS = ["remove", "fix-code", "encode", "keep"] as const;
+
+const CommentFindingSchema = z.object({
+  verdict: z.enum(COMMENT_VERDICTS),
+  file: z.string(),
+  line: z.number(),
+  comment: z.string(),
+  reason: z.string(),
+  fix: z.string().optional(),
+});
+
+const CommentsSchema = z.object({
+  extension: z.string(),
+  commit: z.string(),
+  sourceHash: z.string(),
+  model: z.string(),
+  reviewedAt: z.string(),
+  findings: z.array(CommentFindingSchema),
+  durationMs: z.number().optional(),
+  costUsd: z.number().optional().describe("claude's own estimate"),
+  turns: z.number().optional(),
+});
+type Comments = z.infer<typeof CommentsSchema>;
 
 const CandidateSchema = z.object({
   extension: z.string(),
@@ -101,6 +129,7 @@ const RecordSchema = z.object({
   warnings: z.array(z.string()),
   accepted: z.object({ reason: z.string(), by: z.string(), at: z.string() })
     .optional(),
+  comments: z.array(CommentFindingSchema).optional(),
 });
 
 const ReviewSchema = z.object({
@@ -156,6 +185,63 @@ const ANSWER = {
     },
   },
 };
+
+/** What the comment reviewer must answer. */
+const COMMENT_ANSWER = {
+  type: "object",
+  additionalProperties: false,
+  required: ["findings"],
+  properties: {
+    findings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["verdict", "file", "line", "comment", "reason", "fix"],
+        properties: {
+          verdict: { enum: [...COMMENT_VERDICTS] },
+          file: { type: "string" },
+          line: { type: "integer" },
+          comment: { type: "string" },
+          reason: { type: "string" },
+          fix: { type: "string" },
+        },
+      },
+    },
+  },
+};
+
+/** The comment findings as the record keeps them. Every finding needs a reason,
+ *  and every verdict but `keep` a fix; a file outside the extension is refused. */
+export function checkComments(
+  extension: string,
+  findings: CommentFinding[],
+): CommentFinding[] {
+  return findings.map((f) => {
+    const where = `${f.file}:${f.line}`;
+    if (!COMMENT_VERDICTS.includes(f.verdict)) {
+      throw new Error(`a comment finding has no verdict: ${where}`);
+    }
+    const file = f.file.replace(/^\.\//, "");
+    if (!file.startsWith(`${extension}/`) || file.split("/").includes("..")) {
+      throw new Error(`a comment finding is outside ${extension}/: ${where}`);
+    }
+    if (!f.reason.trim()) {
+      throw new Error(`a comment finding gives no reason: ${where}`);
+    }
+    const fix = f.fix?.trim() ?? "";
+    if (f.verdict !== "keep" && !fix) {
+      throw new Error(`a ${f.verdict} finding gives no fix: ${where}`);
+    }
+    const { fix: _, ...rest } = f;
+    return {
+      ...rest,
+      file,
+      comment: f.comment.slice(0, 200),
+      ...(f.verdict === "keep" ? {} : { fix }),
+    };
+  });
+}
 
 /** Every topic of the form, once. The findings decide, not the reviewer's
  *  verdict: critical and high are an issue, medium is not. */
@@ -225,11 +311,12 @@ export function reviewerEnv(
   return token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : undefined;
 }
 
-async function ask(
+async function ask<T>(
   cwd: string,
   prompt: string,
   signal: AbortSignal,
   token: string | undefined,
+  schema: Record<string, unknown>,
 ) {
   const out = await run("claude", [
     "-p",
@@ -245,7 +332,7 @@ async function ask(
     "--output-format",
     "json",
     "--json-schema",
-    JSON.stringify(ANSWER),
+    JSON.stringify(schema),
   ], {
     cwd,
     env: reviewerEnv(token),
@@ -264,10 +351,7 @@ async function ask(
     );
   }
   return {
-    answer: result.structured_output as {
-      dimensions: Dimension[];
-      findings: Finding[];
-    },
+    answer: result.structured_output as T,
     durationMs: result.duration_ms as number | undefined,
     costUsd: result.total_cost_usd as number | undefined,
     turns: result.num_turns as number | undefined,
@@ -470,15 +554,88 @@ async function prepare(
   };
 }
 
+/** The change since the last published version, as a file for the reviewer. */
+async function writeDiff(c: Candidate, path: string) {
+  const diff = await git(
+    "diff",
+    "--text",
+    "--no-textconv",
+    "--no-ext-diff",
+    c.since,
+    c.commit,
+    "--",
+    `:/${c.extension}/`,
+  );
+  await Deno.writeTextFile(path, diff);
+}
+
+async function prepared(extension: string, context: Ctx): Promise<Candidate> {
+  const c = await context.readResource("candidate") as Candidate | null;
+  if (c?.extension !== extension) {
+    throw new Error(`run prepare for ${extension} first`);
+  }
+  return c;
+}
+
+async function comments(
+  { extension, claudeToken }: { extension: string; claudeToken?: string },
+  context: Ctx,
+) {
+  useRepo(context.repoDir);
+  const c = await prepared(extension, context);
+  // From main, as the review prompt is: a branch cannot change how it is judged.
+  const prompt = await show(c.base, COMMENT_PROMPT) ??
+    await show(c.commit, COMMENT_PROMPT);
+  if (!prompt) throw new Error(`${COMMENT_PROMPT} is missing`);
+  const { answer, ...usage } = await withTree(c.commit, async (tree) => {
+    await writeDiff(c, `${tree}/COMMENTS.diff`);
+    return await ask<{ findings: CommentFinding[] }>(
+      tree,
+      `${prompt}\n\nExtension: ${extension}/ (${c.name}), version ` +
+        `${c.from ?? "none"} -> ${c.to}\nDiff file: COMMENTS.diff\n`,
+      context.signal,
+      claudeToken,
+      COMMENT_ANSWER,
+    );
+  });
+  const findings = checkComments(extension, answer.findings);
+  for (const f of findings.filter((f) => f.verdict !== "keep")) {
+    context.logger.info("[{verdict}] {where} {reason} Fix: {fix}", {
+      verdict: f.verdict,
+      where: `${f.file}:${f.line}`,
+      reason: f.reason,
+      fix: f.fix,
+    });
+  }
+  context.logger.info("{count} comment(s), {keep} kept", {
+    count: findings.length,
+    keep: findings.filter((f) => f.verdict === "keep").length,
+  });
+  return {
+    dataHandles: [
+      await context.writeResource(
+        "comments",
+        "comments",
+        {
+          extension,
+          commit: c.commit,
+          sourceHash: c.sourceHash,
+          model: MODEL,
+          reviewedAt: new Date().toISOString(),
+          findings,
+          ...usage,
+        } satisfies Comments,
+      ),
+    ],
+  };
+}
+
 async function review(
   { extension, claudeToken }: { extension: string; claudeToken?: string },
   context: Ctx,
 ) {
   useRepo(context.repoDir);
-  const c = await context.readResource("candidate") as Candidate | null;
-  if (c?.extension !== extension) {
-    throw new Error(`run prepare for ${extension} first`);
-  }
+  const c = await prepared(extension, context);
   // The prompt comes from main: a branch cannot change how it is judged. Only
   // before the first merge of this file is it not there yet.
   const prompt = await show(c.base, PROMPT) ?? await show(c.commit, PROMPT);
@@ -489,18 +646,8 @@ async function review(
     });
 
   const { answer, ...usage } = await withTree(c.commit, async (tree) => {
-    const diff = await git(
-      "diff",
-      "--text",
-      "--no-textconv",
-      "--no-ext-diff",
-      c.since,
-      c.commit,
-      "--",
-      `:/${extension}/`,
-    );
-    await Deno.writeTextFile(`${tree}/REVIEW.diff`, diff);
-    return await ask(
+    await writeDiff(c, `${tree}/REVIEW.diff`);
+    return await ask<{ dimensions: Dimension[]; findings: Finding[] }>(
       tree,
       `${prompt}\n\nExtension: ${extension}/ (${c.name}), version ` +
         `${c.from ?? "none"} -> ${c.to}\nDiff file: REVIEW.diff\n` +
@@ -510,6 +657,7 @@ async function review(
         }\n</earlier-findings>\n\n<guide>\n${guide}\n</guide>\n`,
       context.signal,
       claudeToken,
+      ANSWER,
     );
   });
   const record: Review = {
@@ -560,9 +708,14 @@ async function record({ extension }: { extension: string }, context: Ctx) {
   const stored = await storedReview(extension, hash);
   if (stored && isStopped(stored)) throw new Error(stoppedText(stored));
   if (stored?.accepted) throw new Error("this code is accepted already");
-  const stopped = isStopped(saved.record);
-  const added = await addRecord(saved.record, stopped ? " stopped" : "");
-  if (stopped) throw new Error(stoppedText(saved.record));
+  const notes = await context.readResource("comments") as Comments | null;
+  if (notes?.commit !== saved.record.commit || notes.sourceHash !== hash) {
+    throw new Error(`run comments for ${extension} at this commit first`);
+  }
+  const full = { ...saved.record, comments: notes.findings };
+  const stopped = isStopped(full);
+  const added = await addRecord(full, stopped ? " stopped" : "");
+  if (stopped) throw new Error(stoppedText(full));
   context.logger.info("Recorded. Next: git push origin reviews");
   return {
     dataHandles: [
@@ -612,13 +765,20 @@ const extensionArg = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/)
 
 export const model = {
   type: "@dmc/release-review",
-  version: "2026.12.29.1",
+  version: "2026.12.30.1",
   resources: {
     candidate: {
       description: "The release to review: commit, hashes and review topics",
       schema: CandidateSchema,
       lifetime: "infinite",
       garbageCollection: 20,
+    },
+    comments: {
+      description:
+        "The comment review: a verdict for each comment the change adds or changes",
+      schema: CommentsSchema,
+      lifetime: "infinite",
+      garbageCollection: 50,
     },
     review: {
       description: "The verdicts and findings, passed or not, with the cost",
@@ -643,6 +803,18 @@ export const model = {
           .describe("The branch that the release merges into"),
       }),
       execute: prepare,
+    },
+    comments: {
+      description:
+        "Review the comments of the prepared release with a separate read-only claude process; it only reports",
+      arguments: z.object({
+        extension: extensionArg,
+        claudeToken: z.string().min(1).optional().meta({ sensitive: true })
+          .describe(
+            "The reviewer's login (from `claude setup-token`), for this process only. Without it, claude uses the login of the shell",
+          ),
+      }),
+      execute: comments,
     },
     review: {
       description:

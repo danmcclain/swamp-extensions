@@ -32,6 +32,20 @@ jobs:
           inputs:
             extension: ${{ inputs.extension }}
             base: ${{ inputs.base }}
+      - name: comments
+        description: Review the comments of the change; it only reports
+        task:
+          type: behavior
+          behaviorType: "@dmc/release-review"
+          behaviorName: release-review-${{ inputs.extension }}
+          methodName: comments
+          inputs:
+            extension: ${{ inputs.extension }}
+            claudeToken: ${{ vault.get("infra", "Claude token/credential") }}
+        dependsOn:
+          - step: prepare
+            condition:
+              type: succeeded
       - name: review
         description: Review the change with a separate read-only claude process
         task:
@@ -43,7 +57,7 @@ jobs:
             extension: ${{ inputs.extension }}
             claudeToken: ${{ vault.get("infra", "Claude token/credential") }}
         dependsOn:
-          - step: prepare
+          - step: comments
             condition:
               type: succeeded
       - name: record

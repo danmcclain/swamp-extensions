@@ -7,7 +7,8 @@ import {
   sourceHash,
   useRepo,
 } from "../../scripts/release/lib.ts";
-import { decide, model, reviewerEnv } from "./release_review.ts";
+import type { CommentFinding } from "../../scripts/release/lib.ts";
+import { checkComments, decide, model, reviewerEnv } from "./release_review.ts";
 
 const pass = (id: string) => ({ id, verdict: "pass" as const, note: "" });
 const finding = (severity: Finding["severity"], dimension = "a"): Finding => ({
@@ -65,7 +66,10 @@ Deno.test("decide: refuses missing, double and unknown topics", () => {
 /** A repository with one extension `a`, and the model's methods on it. */
 async function inRepo(
   test: (t: {
-    record: (findings: Finding[]) => Promise<unknown>;
+    record: (
+      findings: Finding[],
+      notes?: { commit?: string; findings?: CommentFinding[] } | null,
+    ) => Promise<unknown>;
     accept: () => Promise<unknown>;
     stored: () => Promise<Review | null>;
     change: (text: string) => Promise<void>;
@@ -88,12 +92,12 @@ async function inRepo(
       await git("commit", "-qm", "change");
     };
     await change("one");
-    let saved: Record<string, unknown> | null = null;
+    const saved: Record<string, unknown> = {};
     // deno-lint-ignore no-explicit-any
     const context: any = {
       repoDir,
       logger: { info: () => {} },
-      readResource: () => Promise.resolve(saved),
+      readResource: (name: string) => Promise.resolve(saved[name] ?? null),
       writeResource: (_: string, name: string) => Promise.resolve({ name }),
     };
     await test({
@@ -105,12 +109,18 @@ async function inRepo(
           { extension: "a", reason: "cannot happen here" },
           context,
         ),
-      record: async (findings) => {
+      record: async (findings, notes = {}) => {
+        const hash = await sourceHash("HEAD", "a");
+        saved.comments = notes === null ? null : {
+          commit: notes.commit ?? "c",
+          sourceHash: hash,
+          findings: notes.findings ?? [],
+        };
         const record: Review = {
           schema: 1,
           extension: "a",
           version: "2026.12.02.1",
-          sourceHash: await sourceHash("HEAD", "a"),
+          sourceHash: hash,
           contentHash: "0".repeat(64),
           commit: "c",
           model: "m",
@@ -120,7 +130,7 @@ async function inRepo(
           findings,
           warnings: [],
         };
-        saved = { record };
+        saved.review = { record };
         return await model.methods.record.execute({ extension: "a" }, context);
       },
     });
@@ -179,6 +189,78 @@ Deno.test("the reviewer's token goes to its process only, and is sensitive", () 
   assert.equal(reviewerEnv(undefined), undefined);
   assert.equal(reviewerEnv(""), undefined);
   const args = model.methods.review.arguments;
+  assert.equal(args.shape.claudeToken.meta()?.sensitive, true);
+  assert.deepEqual(args.parse({ extension: "patch" }), { extension: "patch" });
+});
+
+const note = (
+  verdict: CommentFinding["verdict"],
+  extra: Partial<CommentFinding> = {},
+): CommentFinding => ({
+  verdict,
+  file: "a/x.ts",
+  line: 3,
+  comment: "// c",
+  reason: "r",
+  fix: verdict === "keep" ? "" : "f",
+  ...extra,
+});
+
+Deno.test("checkComments: a reason always, a fix unless kept, in the extension only", () => {
+  const [keep, fix] = checkComments("a", [
+    note("keep", { file: "./a/x.ts", fix: " " }),
+    note("fix-code", { comment: "x".repeat(300) }),
+  ]);
+  assert.deepEqual(keep, {
+    verdict: "keep",
+    file: "a/x.ts",
+    line: 3,
+    comment: "// c",
+    reason: "r",
+  });
+  assert.equal(fix.fix, "f");
+  assert.equal(fix.comment.length, 200);
+  assert.throws(
+    () => checkComments("a", [note("remove", { fix: "" })]),
+    /remove finding gives no fix/,
+  );
+  assert.throws(
+    () => checkComments("a", [note("encode", { reason: " " })]),
+    /gives no reason/,
+  );
+  for (const file of ["b/x.ts", "a/../b/x.ts", "x.ts"]) {
+    assert.throws(
+      () => checkComments("a", [note("keep", { file })]),
+      /outside a\//,
+    );
+  }
+  assert.throws(
+    () =>
+      checkComments("a", [
+        note("delete" as unknown as CommentFinding["verdict"]),
+      ]),
+    /no verdict/,
+  );
+});
+
+Deno.test("record keeps the comment review of the same commit, and needs it", async () => {
+  await inRepo(async ({ record, stored, change }) => {
+    await assert.rejects(record([], null), /run comments for a/);
+    await assert.rejects(
+      record([], { commit: "other" }),
+      /run comments for a at this commit/,
+    );
+    await record([], { findings: [note("remove")] });
+    assert.deepEqual((await stored())?.comments, [note("remove")]);
+    // A comment finding never stops the release.
+    await change("two");
+    await record([], { findings: [note("fix-code"), note("encode")] });
+    assert.equal((await stored())?.comments?.length, 2);
+  });
+});
+
+Deno.test("the comment reviewer's token is sensitive too", () => {
+  const args = model.methods.comments.arguments;
   assert.equal(args.shape.claudeToken.meta()?.sensitive, true);
   assert.deepEqual(args.parse({ extension: "patch" }), { extension: "patch" });
 });
