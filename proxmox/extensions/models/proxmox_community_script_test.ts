@@ -2124,23 +2124,36 @@ Deno.test("reach ssh: an updater the login cannot read (0711) is read through su
     const sh = async (script: string, ok: boolean) => {
       const out = await new Deno.Command("sh", {
         args: ["-c", script],
-        env: { PATH: `${dir}:${Deno.env.get("PATH")}`, SUDO_OK: ok ? "1" : "0" },
+        env: {
+          PATH: `${dir}:${Deno.env.get("PATH")}`,
+          SUDO_OK: ok ? "1" : "0",
+        },
         stdout: "piped",
       }).output();
       return new TextDecoder().decode(out.stdout);
     };
-    assertEquals(execFormatRefusal(bin, await sh(execFormatProbeShell(bin), true)), null);
+    assertEquals(
+      execFormatRefusal(bin, await sh(execFormatProbeShell(bin), true)),
+      null,
+    );
     assertEquals(
       updateScriptUrls(bin, await sh(updateScriptProbeShell(bin), true)),
       { ok: true, urls: [CORE_UPDATE, FORGEJO_CT], skipped: [] },
     );
     const log = await Deno.readTextFile(`${dir}/sudo.log`);
-    assertStringIncludes(log, `-n ${(await sh("command -v cat", true)).trim()} ${bin}`);
+    assertStringIncludes(
+      log,
+      `-n ${(await sh("command -v cat", true)).trim()} ${bin}`,
+    );
     // Without the grant (sudo refuses): a clear refusal, not "no #! line".
-    const refused = execFormatRefusal(bin, await sh(execFormatProbeShell(bin), false)) ?? "";
+    const refused =
+      execFormatRefusal(bin, await sh(execFormatProbeShell(bin), false)) ?? "";
     assertStringIncludes(refused, "also not through sudo");
     assertStringIncludes(refused, "provisionAccess");
-    const urls = updateScriptUrls(bin, await sh(updateScriptProbeShell(bin), false));
+    const urls = updateScriptUrls(
+      bin,
+      await sh(updateScriptProbeShell(bin), false),
+    );
     assertEquals(urls.ok, false);
   } finally {
     await Deno.remove(dir, { recursive: true });
@@ -2152,14 +2165,20 @@ Deno.test("reach ssh: a readable updater is read with plain cat, never through s
   try {
     const bin = `${dir}/update`;
     await Deno.writeTextFile(bin, "#!/bin/sh\necho hi\n");
-    await Deno.writeTextFile(`${dir}/sudo`, `#!/bin/sh\necho called > "${dir}/sudo.log"\nexit 1\n`);
+    await Deno.writeTextFile(
+      `${dir}/sudo`,
+      `#!/bin/sh\necho called > "${dir}/sudo.log"\nexit 1\n`,
+    );
     await Deno.chmod(`${dir}/sudo`, 0o755);
     const out = await new Deno.Command("sh", {
       args: ["-c", execFormatProbeShell(bin)],
       env: { PATH: `${dir}:${Deno.env.get("PATH")}` },
       stdout: "piped",
     }).output();
-    assertEquals(execFormatRefusal(bin, new TextDecoder().decode(out.stdout)), null);
+    assertEquals(
+      execFormatRefusal(bin, new TextDecoder().decode(out.stdout)),
+      null,
+    );
     let called = true;
     try {
       await Deno.stat(`${dir}/sudo.log`);
