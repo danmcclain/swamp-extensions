@@ -18,7 +18,6 @@ const globalArgs = { apiUrl: "https://forgejo.test", token: TOKEN };
 
 type Route = (url: URL) => { status: number; body?: unknown; text?: string };
 
-/** A fake Forgejo for the guard's GET calls; it fails a test on any write. */
 function fakeForgejo(routes: Record<string, Route>) {
   const calls: string[] = [];
   const fetcher: Fetcher = (input, init) => {
@@ -62,8 +61,6 @@ function setup(
 const JOBS = "/user/actions/runners/jobs";
 const DRAIN = { host: "hv1" };
 const RUNNERS = "/user/actions/runners";
-
-// ---------------------------------------------------------------- verdict
 
 Deno.test("verdict: busy while a job runs; waiting jobs alone are free", () => {
   const jobs = [
@@ -115,8 +112,6 @@ Deno.test("drainState: reads only the last line", () => {
   assertEquals(drainState("result: drained\nerror"), null);
   assertEquals(drainState(""), null);
 });
-
-// ---------------------------------------------------------------- busy
 
 /** Forgejo v16 `ItRunsOn`: a job matches `labels=` only when it has every
  *  label given. The fake applies it, so a test fails if the guard sends it. */
@@ -251,8 +246,6 @@ Deno.test("busy: a host that cannot name data is refused", () => {
   assertEquals(r.success, false);
 });
 
-// ---------------------------------------------------------------- drain
-
 function execAnswer(stdout: string, ok = true) {
   return () =>
     Promise.resolve(
@@ -318,8 +311,6 @@ Deno.test("drain: a failed exec, or no runModel, throws", async () => {
   );
 });
 
-// ---------------------------------------------------------------- checks
-
 Deno.test("checks: valid-connection refuses http and a path", async () => {
   const check = model.checks["valid-connection"].execute;
   assertEquals((await check({ globalArgs })).pass, true);
@@ -375,8 +366,6 @@ Deno.test("drain: output of another host is not read", async () => {
   assertEquals(getWrittenResources().length, 0);
 });
 
-// ------------------------------------------------- swamp's runModel rule
-
 /** The name and dependencies of this extension, from its manifest.yaml. */
 async function readManifest(): Promise<Caller> {
   const text = await Deno.readTextFile(
@@ -392,8 +381,7 @@ async function readManifest(): Promise<Caller> {
 }
 
 type Caller = { name: string; dependencies: string[] };
-/** A definition the guard can call: its type, and the extension of the type. */
-type Target = { type: string; extension?: string };
+type CallableDefinition = { type: string; extension?: string };
 
 const scope = (ext: string) => ext.split("/")[0];
 
@@ -407,7 +395,7 @@ const scope = (ext: string) => ext.split("/")[0];
  */
 function swampRunModel(
   caller: Caller,
-  targets: Record<string, Target>,
+  targets: Record<string, CallableDefinition>,
   answer: NonNullable<Ctx["runModel"]>,
 ): NonNullable<Ctx["runModel"]> {
   return (o) => {

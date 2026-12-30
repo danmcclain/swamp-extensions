@@ -39,14 +39,12 @@ import {
   validateConnection,
 } from "./lib/forgejo.ts";
 
-/** What swamp's runModel returns (the fields used). */
 interface RunModelResult {
   ok: boolean;
   error?: { message?: string } | null;
   resources?: Array<{ attributes?: Record<string, unknown> }>;
 }
 
-/** The part of swamp's method context these methods use. */
 interface Ctx {
   globalArgs: ForgejoConnection;
   logger?: unknown;
@@ -70,14 +68,12 @@ interface TestHooks {
 /** Host names: they name the data, so letters, digits and `._-` only. */
 export const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
-/** runs-on label names. */
-export const LABEL_RE = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
+export const RUNS_ON_LABEL_RE = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 
-/** Pages of runners that busy reads, 50 each. */
+const RUNNERS_PER_PAGE = 50;
 const MAX_RUNNER_PAGES = 20;
 
-/** Characters of the drain command's output kept in data. */
-const MAX_OUTPUT = 2000;
+const MAX_DRAIN_OUTPUT_CHARS = 2000;
 
 const Host = z.string().regex(
   HOST_RE,
@@ -89,7 +85,7 @@ const BusyArgs = z.object({
   drained: z.boolean().default(false).describe(
     "Set by @dmc/patch after a drain: also busy while a pool runner is idle or offline (it could still take a job)",
   ),
-  labels: z.array(z.string().regex(LABEL_RE)).min(1).default([
+  labels: z.array(z.string().regex(RUNS_ON_LABEL_RE)).min(1).default([
     "bootc",
     "bootc-root",
   ]).describe(
@@ -166,8 +162,7 @@ function log(ctx: Ctx, msg: string, props: Record<string, unknown>): void {
   l?.info?.(msg, props);
 }
 
-/** True when the job runs on one of these labels. */
-export function onPool(job: ApiJobT, labels: string[]): boolean {
+export function jobHasAnyLabel(job: ApiJobT, labels: string[]): boolean {
   return (job.runs_on ?? []).some((l) => labels.includes(l));
 }
 
@@ -186,16 +181,17 @@ export async function listJobs(
   // Forgejo 16 answers null when there is no job.
   if (a.body === null) return [];
   if (!Array.isArray(a.body)) throw new Error("jobs: the answer is not a list");
-  return a.body.map((j) => ApiJob.parse(j)).filter((j) => onPool(j, labels));
+  return a.body.map((j) => ApiJob.parse(j)).filter((j) =>
+    jobHasAnyLabel(j, labels)
+  );
 }
 
-/** The token owner's runners, all pages. */
 export async function listRunners(c: ForgejoClient): Promise<ApiRunnerT[]> {
   const out: ApiRunnerT[] = [];
   for (let page = 1; page <= MAX_RUNNER_PAGES; page++) {
     const a = await c.expect({
       method: "GET",
-      path: `/user/actions/runners?page=${page}&limit=50`,
+      path: `/user/actions/runners?page=${page}&limit=${RUNNERS_PER_PAGE}`,
     }, [200]);
     const b = a.body as { runners?: unknown; data?: unknown } | unknown[];
     const list = Array.isArray(b) ? b : (b as { runners?: unknown })?.runners ??
@@ -204,12 +200,11 @@ export async function listRunners(c: ForgejoClient): Promise<ApiRunnerT[]> {
       throw new Error("runners: the answer is not a list");
     }
     out.push(...list.map((r) => ApiRunner.parse(r)));
-    if (list.length < 50) return out;
+    if (list.length < RUNNERS_PER_PAGE) return out;
   }
   throw new Error(`runners: more than ${MAX_RUNNER_PAGES} pages`);
 }
 
-/** True for a pool runner's name: `<prefix><digits>`. */
 export function isPoolRunner(name: string, prefix: string): boolean {
   return name.startsWith(prefix) && /^[0-9]+$/.test(name.slice(prefix.length));
 }
@@ -250,8 +245,6 @@ export function verdict(
   };
 }
 
-/** The state the drain command printed last: true for `result: drained`,
- *  false for `result: not-drained`, null for anything else. */
 export function drainState(stdout: string): boolean | null {
   const last = stdout.trim().split("\n").at(-1)?.trim() ?? "";
   if (last === "result: drained") return true;
@@ -341,16 +334,13 @@ async function drainRequest(
       host: args.host,
       action,
       drained: state,
-      output: stdout.slice(-MAX_OUTPUT),
+      output: stdout.slice(-MAX_DRAIN_OUTPUT_CHARS),
       timestamp: new Date().toISOString(),
     }),
   );
   return { dataHandles: [h] };
 }
 
-// ---------------------------------------------------------------- model
-
-/** The `@dmc/forgejo/ci-guard` model type. */
 export const model = {
   type: "@dmc/forgejo/ci-guard",
   version: "2026.12.22.1",
