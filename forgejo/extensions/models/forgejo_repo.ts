@@ -19,6 +19,7 @@
  */
 import { z } from "npm:zod@4";
 import {
+  encodePath,
   type Fetcher,
   ForgejoClient,
   type ForgejoConnection,
@@ -32,7 +33,6 @@ import {
   validateConnection,
 } from "./lib/forgejo.ts";
 
-/** The part of swamp's method context these methods use. */
 interface Ctx {
   globalArgs: ForgejoConnection;
   logger?: unknown;
@@ -64,19 +64,21 @@ export const WORKFLOW_RE = /^(?=.{1,100}$)([a-z0-9]+(?:-[a-z0-9]+)*)\.(ya?ml)$/;
 /** A commit id: SHA-1 (40) or SHA-256 (64) in lowercase hex. */
 export const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** Workflow input names. */
-export const INPUT_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/;
+export const WORKFLOW_INPUT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,99}$/;
 
-/** Run states after which a run does not change again. */
-export const TERMINAL_STATES = ["success", "failure", "cancelled", "skipped"];
+export const TERMINAL_RUN_STATES = [
+  "success",
+  "failure",
+  "cancelled",
+  "skipped",
+];
 
 /** Folders where Forgejo looks for workflow files, in its order. */
 export const WORKFLOW_DIRS = [".forgejo/workflows", ".gitea/workflows"];
 
-/** Longest line kept from a job log. */
-const MAX_LOG_LINE = 300;
+const MAX_LOG_LINE_CHARS = 300;
 
-/** Pages of open pull requests that openPullRequest reads, 50 each. */
+const PRS_PER_PAGE = 50;
 const MAX_PR_PAGES = 20;
 
 const Owner = z.string().regex(
@@ -100,8 +102,6 @@ const DryRun = z.boolean().default(true).describe(
 );
 
 const Status = z.enum(["planned", "unchanged", "applied", "blocked"]);
-
-// ---------------------------------------------------------------- arguments
 
 const OpenPullRequestArgs = z.object({
   owner: Owner.describe("Owner of the repository"),
@@ -139,7 +139,7 @@ const DispatchWorkflowArgs = z.object({
   ),
   inputs: z.record(
     z.string().regex(
-      INPUT_KEY_RE,
+      WORKFLOW_INPUT_NAME_RE,
       "input name: a letter or _, then letters, digits, _ or -",
     ),
     z.string().max(4096),
@@ -189,8 +189,6 @@ const WaitRunArgs = z.object({
   { message: "give runId, or headSha and event" },
 );
 type WaitRunArgsT = z.infer<typeof WaitRunArgs>;
-
-// ---------------------------------------------------------------- records
 
 const Base = {
   owner: z.string(),
@@ -297,8 +295,6 @@ const RunRecord = z.object({
   failedJobLogs: z.array(JobLog),
 });
 
-// ---------------------------------------------------------------- API shapes
-
 const ApiBranchRef = z.object({
   ref: z.string(),
   sha: z.string(),
@@ -370,8 +366,6 @@ const ApiDispatchRun = z.object({
   jobs: z.array(z.string()).nullable().optional(),
 });
 
-// ---------------------------------------------------------------- helpers
-
 function log(ctx: Ctx, msg: string, props: Record<string, unknown> = {}) {
   const l = ctx.logger as
     | { info?: (m: string, p: Record<string, unknown>) => void }
@@ -393,8 +387,7 @@ function sleep(hooks: TestHooks, ms: number): Promise<void> {
     : new Promise((r) => setTimeout(r, ms));
 }
 
-/** The token's user; refuses a site administrator. */
-async function actor(c: ForgejoClient): Promise<string> {
+async function requireNonAdminLogin(c: ForgejoClient): Promise<string> {
   const me = await getTokenUser(c);
   if (me.is_admin) {
     throw new Error(
@@ -408,20 +401,13 @@ function repoPath(owner: string, repo: string): string {
   return `/repos/${seg(owner)}/${seg(repo)}`;
 }
 
-/** Path of a branch, each part encoded. */
-function branchPath(branch: string): string {
-  return branch.split("/").map(seg).join("/");
-}
-
-/** Data name part of a workflow file: stem and extension. */
 export function workflowKey(workflow: string): string {
   const m = WORKFLOW_RE.exec(workflow);
   if (!m) throw new Error(`bad workflow file name ${workflow}`);
   return `${m[1]}-${m[2]}`;
 }
 
-/** First 8 hex characters of SHA-256 of a text. */
-async function hash8(text: string): Promise<string> {
+async function sha256Hex8(text: string): Promise<string> {
   const d = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(text),
@@ -443,7 +429,7 @@ export async function pullRequestKey(
     /^-|-$/g,
     "",
   ).slice(0, 60);
-  return `${owner}--${repo}--pr--${readable}-${await hash8(head)}`;
+  return `${owner}--${repo}--pr--${readable}-${await sha256Hex8(head)}`;
 }
 
 /** Last `n` lines of a log, without control characters, each line shortened. */
@@ -458,8 +444,8 @@ export function logTail(text: string, n: number): string[] {
       /[\x00-\x08\x0b-\x1f\x7f]/g,
       "",
     );
-    return clean.length > MAX_LOG_LINE
-      ? clean.slice(0, MAX_LOG_LINE) + "…"
+    return clean.length > MAX_LOG_LINE_CHARS
+      ? clean.slice(0, MAX_LOG_LINE_CHARS) + "…"
       : clean;
   });
 }
@@ -472,7 +458,7 @@ async function branchExists(
 ): Promise<boolean> {
   const a = await c.call({
     method: "GET",
-    path: `${repoPath(owner, repo)}/branches/${branchPath(branch)}`,
+    path: `${repoPath(owner, repo)}/branches/${encodePath(branch)}`,
   });
   if (a.status === 404) return false;
   if (a.status !== 200) {
@@ -495,7 +481,6 @@ async function readRepo(
   return ApiRepo.parse(a.body);
 }
 
-/** The open pull request from head to base in the same repository, if any. */
 async function findOpenPull(
   c: ForgejoClient,
   owner: string,
@@ -507,7 +492,9 @@ async function findOpenPull(
   for (let page = 1; page <= MAX_PR_PAGES; page++) {
     const a = await c.expect({
       method: "GET",
-      path: `${repoPath(owner, repo)}/pulls?state=open&limit=50&page=${page}`,
+      path: `${
+        repoPath(owner, repo)
+      }/pulls?state=open&limit=${PRS_PER_PAGE}&page=${page}`,
     }, [200]);
     const list = z.array(ApiPull).parse(a.body ?? []);
     const hit = list.find((p) =>
@@ -515,16 +502,14 @@ async function findOpenPull(
       (p.head.repo_id === undefined || p.head.repo_id === repoId)
     );
     if (hit) return hit;
-    if (list.length < 50) return null;
+    if (list.length < PRS_PER_PAGE) return null;
   }
   throw new Error(
     `more than ${
-      MAX_PR_PAGES * 50
+      MAX_PR_PAGES * PRS_PER_PAGE
     } open pull requests in ${owner}/${repo}; refusing to guess`,
   );
 }
-
-// ---------------------------------------------------------------- methods
 
 async function openPullRequest(
   args: OpenPullRequestArgsT & TestHooks,
@@ -543,7 +528,7 @@ async function openPullRequest(
       dryRun: args.dryRun,
     },
   );
-  const who = await actor(c);
+  const who = await requireNonAdminLogin(c);
   const blockers: string[] = [];
   let existing: ApiPullT | null = null;
 
@@ -634,7 +619,7 @@ async function pullRequestStatus(
     repo,
     number,
   });
-  const who = await actor(c);
+  const who = await requireNonAdminLogin(c);
   const a = await c.call({
     method: "GET",
     path: `${repoPath(owner, repo)}/pulls/${number}`,
@@ -699,7 +684,6 @@ async function pullRequestStatus(
   return { dataHandles: [h] };
 }
 
-/** Path of the workflow file in the repository at a ref, or null. */
 async function findWorkflowFile(
   c: ForgejoClient,
   owner: string,
@@ -711,9 +695,9 @@ async function findWorkflowFile(
     const path = `${dir}/${workflow}`;
     const a = await c.call({
       method: "GET",
-      path: `${repoPath(owner, repo)}/contents/${
-        path.split("/").map(seg).join("/")
-      }?ref=${seg(ref)}`,
+      path: `${repoPath(owner, repo)}/contents/${encodePath(path)}?ref=${
+        seg(ref)
+      }`,
     });
     if (a.status === 200) return path;
     if (a.status !== 404) {
@@ -740,7 +724,7 @@ async function dispatchWorkflow(
       dryRun: args.dryRun,
     },
   );
-  const who = await actor(c);
+  const who = await requireNonAdminLogin(c);
   const blockers: string[] = [];
   let workflowPath: string | null = null;
 
@@ -826,10 +810,8 @@ async function dispatchWorkflow(
   return { dataHandles: [h] };
 }
 
-/** An error worth another read: a network failure or HTTP 5xx. */
-class TransientError extends Error {}
+class RetryableReadError extends Error {}
 
-/** Read the run that the arguments name; null when none matches yet. */
 async function readRun(
   c: ForgejoClient,
   args: WaitRunArgsT,
@@ -847,10 +829,10 @@ async function readRun(
   try {
     a = await c.call({ method: "GET", path });
   } catch (err) {
-    throw new TransientError((err as Error).message);
+    throw new RetryableReadError((err as Error).message);
   }
   if (a.status >= 500 || a.status === 429) {
-    throw new TransientError(`GET ${path}: HTTP ${a.status}`);
+    throw new RetryableReadError(`GET ${path}: HTTP ${a.status}`);
   }
   if (args.runId !== undefined) {
     if (a.status === 404) {
@@ -900,7 +882,7 @@ async function waitRun(
       timeoutSeconds: args.timeoutSeconds,
     },
   );
-  const who = await actor(c);
+  const who = await requireNonAdminLogin(c);
   const started = now(args);
   const deadline = started + args.timeoutSeconds * 1000;
   let run: ApiRunT | null = null;
@@ -915,16 +897,16 @@ async function waitRun(
       matches = got.matches;
       truncated = got.truncated;
       lastError = got.run ? null : "no matching run yet";
-      if (got.run && TERMINAL_STATES.includes(got.run.status)) break;
+      if (got.run && TERMINAL_RUN_STATES.includes(got.run.status)) break;
     } catch (err) {
-      if (!(err instanceof TransientError)) throw err;
+      if (!(err instanceof RetryableReadError)) throw err;
       lastError = redact(err.message, [ctx.globalArgs.token]);
     }
     if (now(args) + args.pollSeconds * 1000 > deadline) break;
     await sleep(args, args.pollSeconds * 1000);
   }
 
-  const ended = run !== null && TERMINAL_STATES.includes(run.status);
+  const ended = run !== null && TERMINAL_RUN_STATES.includes(run.status);
   const outcome = !ended
     ? "timeout"
     : run!.status === "success"
@@ -1038,9 +1020,6 @@ async function waitRun(
   return { dataHandles: [h] };
 }
 
-// ---------------------------------------------------------------- model
-
-/** The `@dmc/forgejo/repo` model type. */
 export const model = {
   type: "@dmc/forgejo/repo",
   version: "2026.12.06.1",
@@ -1088,7 +1067,7 @@ export const model = {
         const g = context.globalArgs;
         if (hasUnresolvedConnection(g)) return { pass: true };
         try {
-          await actor(new ForgejoClient(g));
+          await requireNonAdminLogin(new ForgejoClient(g));
           return { pass: true };
         } catch (err) {
           return {

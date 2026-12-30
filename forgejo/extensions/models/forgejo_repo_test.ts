@@ -35,21 +35,20 @@ type Handler = (
   url: URL,
 ) => { status: number; body?: unknown; text?: string };
 
-/** A fake Forgejo: a route table of regexes over "METHOD /path". */
 class FakeForgejo {
   calls: Call[] = [];
   routes: [RegExp, Handler][] = [];
   isAdmin = false;
 
   constructor() {
-    this.on(
+    this.overrideRoute(
       /^GET \/user$/,
       () => ({
         status: 200,
         body: { id: 7, login: "r00k", is_admin: this.isAdmin },
       }),
     );
-    this.on(/^GET \/repos\/dmc\/ai-infra$/, () => ({
+    this.overrideRoute(/^GET \/repos\/dmc\/my-app$/, () => ({
       status: 200,
       body: {
         id: 42,
@@ -58,7 +57,7 @@ class FakeForgejo {
         has_actions: true,
       },
     }));
-    this.on(/^GET \/repos\/dmc\/ai-infra\/branches\/(.+)$/, (m) => ({
+    this.overrideRoute(/^GET \/repos\/dmc\/my-app\/branches\/(.+)$/, (m) => ({
       status: ["main", "feat/runs"].includes(decodeURIComponent(m[1]))
         ? 200
         : 404,
@@ -66,8 +65,7 @@ class FakeForgejo {
     }));
   }
 
-  /** Add a route; later routes win. */
-  on(re: RegExp, h: Handler) {
+  overrideRoute(re: RegExp, h: Handler) {
     this.routes.unshift([re, h]);
   }
 
@@ -119,8 +117,7 @@ function setup() {
   return { fj, ...t, context: t.context as unknown as Ctx };
 }
 
-/** A clock that moves only when the method sleeps. */
-function clock() {
+function sleepDrivenClock() {
   let t = Date.UTC(2026, 11, 6, 12, 0, 0);
   const sleeps: number[] = [];
   return {
@@ -138,15 +135,13 @@ function pull(n: number, head: string, base = "main", extra = {}) {
   return {
     number: n,
     title: `PR ${n}`,
-    html_url: `https://forgejo.test/dmc/ai-infra/pulls/${n}`,
+    html_url: `https://forgejo.test/dmc/my-app/pulls/${n}`,
     state: "open",
     head: { ref: head, sha: SHA, repo_id: 42 },
     base: { ref: base, sha: SHA2, repo_id: 42 },
     ...extra,
   };
 }
-
-// ------------------------------------------------------------- name rules
 
 Deno.test("BRANCH_RE takes git branch names and refuses unsafe ones", () => {
   for (const ok of ["main", "feat/runs", "release-1.2", "a_b/c.d"]) {
@@ -184,9 +179,9 @@ Deno.test("WORKFLOW_RE and workflowKey keep stem and extension apart", () => {
 });
 
 Deno.test("pullRequestKey gives two similar heads two names", async () => {
-  const a = await pullRequestKey("dmc", "ai-infra", "feat/a-b");
-  const b = await pullRequestKey("dmc", "ai-infra", "feat-a/b");
-  assertMatch(a, /^dmc--ai-infra--pr--feat-a-b-[0-9a-f]{8}$/);
+  const a = await pullRequestKey("dmc", "my-app", "feat/a-b");
+  const b = await pullRequestKey("dmc", "my-app", "feat-a/b");
+  assertMatch(a, /^dmc--my-app--pr--feat-a-b-[0-9a-f]{8}$/);
   assertFalse(a === b);
 });
 
@@ -203,7 +198,7 @@ Deno.test("logTail keeps the last lines without escapes or control characters", 
 
 Deno.test("waitRun arguments need runId, or headSha and event", () => {
   const schema = model.methods.waitRun.arguments;
-  const base = { owner: "dmc", repo: "ai-infra", workflow: "images.yml" };
+  const base = { owner: "dmc", repo: "my-app", workflow: "images.yml" };
   assertFalse(schema.safeParse(base).success);
   assertFalse(schema.safeParse({ ...base, headSha: SHA }).success);
   assert(schema.safeParse({ ...base, runId: 3 }).success);
@@ -216,7 +211,7 @@ Deno.test("waitRun arguments need runId, or headSha and event", () => {
 Deno.test("hidden test hooks are not method arguments", () => {
   const parsed = model.methods.dispatchWorkflow.arguments.parse({
     owner: "dmc",
-    repo: "ai-infra",
+    repo: "my-app",
     workflow: "images.yml",
     _fetch: () => {},
   });
@@ -233,8 +228,6 @@ Deno.test("the type has no merge method", () => {
   ]);
 });
 
-// ------------------------------------------------------------- token
-
 Deno.test("every method refuses a site administrator's token", async () => {
   const { fj, context, getWrittenResources } = setup();
   fj.isAdmin = true;
@@ -242,7 +235,7 @@ Deno.test("every method refuses a site administrator's token", async () => {
     () =>
       model.methods.waitRun.execute({
         owner: "dmc",
-        repo: "ai-infra",
+        repo: "my-app",
         workflow: "images.yml",
         runId: 1,
         timeoutSeconds: 60,
@@ -258,11 +251,9 @@ Deno.test("every method refuses a site administrator's token", async () => {
   assertEquals(getWrittenResources().length, 0);
 });
 
-// ------------------------------------------------------------- openPullRequest
-
 const prArgs = {
   owner: "dmc",
-  repo: "ai-infra",
+  repo: "my-app",
   head: "feat/runs",
   base: "main",
   title: "feat: runs",
@@ -270,8 +261,8 @@ const prArgs = {
 };
 
 function withPulls(fj: FakeForgejo, list: unknown[]) {
-  fj.on(
-    /^GET \/repos\/dmc\/ai-infra\/pulls$/,
+  fj.overrideRoute(
+    /^GET \/repos\/dmc\/my-app\/pulls$/,
     () => ({ status: 200, body: list }),
   );
 }
@@ -285,7 +276,7 @@ Deno.test("openPullRequest dry run plans and writes nothing", async () => {
   );
   assertEquals(fj.writes(), []);
   const d = getWrittenResources()[0];
-  assertMatch(d.name, /^dmc--ai-infra--pr--feat-runs-[0-9a-f]{8}$/);
+  assertMatch(d.name, /^dmc--my-app--pr--feat-runs-[0-9a-f]{8}$/);
   assertEquals(d.data.status, "planned");
   assertEquals(d.data.actor, "r00k");
   assertEquals(d.data.number, null);
@@ -294,7 +285,7 @@ Deno.test("openPullRequest dry run plans and writes nothing", async () => {
 Deno.test("openPullRequest opens the pull request", async () => {
   const { fj, context, getWrittenResources } = setup();
   withPulls(fj, []);
-  fj.on(/^POST \/repos\/dmc\/ai-infra\/pulls$/, (_m, body) => {
+  fj.overrideRoute(/^POST \/repos\/dmc\/my-app\/pulls$/, (_m, body) => {
     const b = body as { head: string; base: string };
     return { status: 201, body: pull(9, b.head, b.base) };
   });
@@ -313,7 +304,7 @@ Deno.test("openPullRequest opens the pull request", async () => {
   const d = getWrittenResources()[0];
   assertEquals(d.data.status, "applied");
   assertEquals(d.data.number, 9);
-  assertEquals(d.data.url, "https://forgejo.test/dmc/ai-infra/pulls/9");
+  assertEquals(d.data.url, "https://forgejo.test/dmc/my-app/pulls/9");
   assertEquals(d.data.headSha, SHA);
 });
 
@@ -360,11 +351,9 @@ Deno.test("openPullRequest blocks when head equals base", async () => {
   assertEquals(fj.writes(), []);
 });
 
-// ------------------------------------------------------------- pullRequestStatus
-
 Deno.test("pullRequestStatus records merge result and each check", async () => {
   const { fj, context, getWrittenResources } = setup();
-  fj.on(/^GET \/repos\/dmc\/ai-infra\/pulls\/27$/, () => ({
+  fj.overrideRoute(/^GET \/repos\/dmc\/my-app\/pulls\/27$/, () => ({
     status: 200,
     body: pull(27, "feat/runs", "main", {
       state: "closed",
@@ -375,27 +364,30 @@ Deno.test("pullRequestStatus records merge result and each check", async () => {
       mergeable: false,
     }),
   }));
-  fj.on(new RegExp(`^GET /repos/dmc/ai-infra/commits/${SHA}/status$`), () => ({
-    status: 200,
-    body: {
-      state: "success",
-      statuses: [
-        { context: "z / lint", status: "success", description: "ok" },
-        {
-          context: "test / test (pull_request)",
-          status: "success",
-          target_url: "https://forgejo.test/x",
-        },
-      ],
-    },
-  }));
+  fj.overrideRoute(
+    new RegExp(`^GET /repos/dmc/my-app/commits/${SHA}/status$`),
+    () => ({
+      status: 200,
+      body: {
+        state: "success",
+        statuses: [
+          { context: "z / lint", status: "success", description: "ok" },
+          {
+            context: "test / test (pull_request)",
+            status: "success",
+            target_url: "https://forgejo.test/x",
+          },
+        ],
+      },
+    }),
+  );
   await model.methods.pullRequestStatus.execute(
-    { owner: "dmc", repo: "ai-infra", number: 27, _fetch: fj.fetcher },
+    { owner: "dmc", repo: "my-app", number: 27, _fetch: fj.fetcher },
     context,
   );
   assertEquals(fj.writes(), []);
   const d = getWrittenResources()[0];
-  assertEquals(d.name, "dmc--ai-infra--pr-27");
+  assertEquals(d.name, "dmc--my-app--pr-27");
   assertEquals(d.data.merged, true);
   assertEquals(d.data.mergedBy, "dmc");
   assertEquals(d.data.checksState, "success");
@@ -407,16 +399,16 @@ Deno.test("pullRequestStatus records merge result and each check", async () => {
 
 Deno.test("pullRequestStatus says none when the head has no status", async () => {
   const { fj, context, getWrittenResources } = setup();
-  fj.on(/^GET \/repos\/dmc\/ai-infra\/pulls\/4$/, () => ({
+  fj.overrideRoute(/^GET \/repos\/dmc\/my-app\/pulls\/4$/, () => ({
     status: 200,
     body: pull(4, "feat/runs"),
   }));
-  fj.on(/\/commits\/.*\/status$/, () => ({
+  fj.overrideRoute(/\/commits\/.*\/status$/, () => ({
     status: 200,
     body: { state: "", statuses: null },
   }));
   await model.methods.pullRequestStatus.execute(
-    { owner: "dmc", repo: "ai-infra", number: 4, _fetch: fj.fetcher },
+    { owner: "dmc", repo: "my-app", number: 4, _fetch: fj.fetcher },
     context,
   );
   assertEquals(getWrittenResources()[0].data.checksState, "none");
@@ -427,7 +419,7 @@ Deno.test("pullRequestStatus fails for a missing pull request", async () => {
   await assertRejects(
     () =>
       model.methods.pullRequestStatus.execute(
-        { owner: "dmc", repo: "ai-infra", number: 999, _fetch: fj.fetcher },
+        { owner: "dmc", repo: "my-app", number: 999, _fetch: fj.fetcher },
         context,
       ),
     Error,
@@ -436,26 +428,27 @@ Deno.test("pullRequestStatus fails for a missing pull request", async () => {
   assertEquals(getWrittenResources().length, 0);
 });
 
-// ------------------------------------------------------------- dispatchWorkflow
-
 const dispatchArgs = {
   owner: "dmc",
-  repo: "ai-infra",
+  repo: "my-app",
   workflow: "runner-selftest.yml",
   ref: "main",
   inputs: {},
 };
 
 function withWorkflowFile(fj: FakeForgejo, dir: string) {
-  fj.on(/^GET \/repos\/dmc\/ai-infra\/contents\/(.+)$/, (m, _b, url) => {
-    assertEquals(url.searchParams.get("ref"), "main");
-    return {
-      status: decodeURIComponent(m[1]) === `${dir}/runner-selftest.yml`
-        ? 200
-        : 404,
-      body: {},
-    };
-  });
+  fj.overrideRoute(
+    /^GET \/repos\/dmc\/my-app\/contents\/(.+)$/,
+    (m, _b, url) => {
+      assertEquals(url.searchParams.get("ref"), "main");
+      return {
+        status: decodeURIComponent(m[1]) === `${dir}/runner-selftest.yml`
+          ? 200
+          : 404,
+        body: {},
+      };
+    },
+  );
 }
 
 Deno.test("dispatchWorkflow dry run finds the file and starts nothing", async () => {
@@ -467,7 +460,7 @@ Deno.test("dispatchWorkflow dry run finds the file and starts nothing", async ()
   );
   assertEquals(fj.writes(), []);
   const d = getWrittenResources()[0];
-  assertEquals(d.name, "dmc--ai-infra--dispatch--runner-selftest-yml");
+  assertEquals(d.name, "dmc--my-app--dispatch--runner-selftest-yml");
   assertEquals(d.data.status, "planned");
   assertEquals(d.data.workflowPath, ".gitea/workflows/runner-selftest.yml");
 });
@@ -475,8 +468,8 @@ Deno.test("dispatchWorkflow dry run finds the file and starts nothing", async ()
 Deno.test("dispatchWorkflow starts the run and records its id", async () => {
   const { fj, context, getWrittenResources } = setup();
   withWorkflowFile(fj, ".forgejo/workflows");
-  fj.on(
-    /^POST \/repos\/dmc\/ai-infra\/actions\/workflows\/runner-selftest\.yml\/dispatches$/,
+  fj.overrideRoute(
+    /^POST \/repos\/dmc\/my-app\/actions\/workflows\/runner-selftest\.yml\/dispatches$/,
     () => ({
       status: 201,
       body: { id: 120, run_number: 66, jobs: ["clone", "root"] },
@@ -503,13 +496,13 @@ Deno.test("dispatchWorkflow starts the run and records its id", async () => {
   assertEquals(d.data.runId, 120);
   assertEquals(d.data.runNumber, 66);
   assertEquals(d.data.jobs, ["clone", "root"]);
-  assertEquals(d.data.url, "https://forgejo.test/dmc/ai-infra/actions/runs/66");
+  assertEquals(d.data.url, "https://forgejo.test/dmc/my-app/actions/runs/66");
 });
 
 Deno.test("dispatchWorkflow fails after a start without run info", async () => {
   const { fj, context, getWrittenResources } = setup();
   withWorkflowFile(fj, ".forgejo/workflows");
-  fj.on(/\/dispatches$/, () => ({ status: 204 }));
+  fj.overrideRoute(/\/dispatches$/, () => ({ status: 204 }));
   await assertRejects(
     () =>
       model.methods.dispatchWorkflow.execute(
@@ -540,11 +533,9 @@ Deno.test("dispatchWorkflow blocks when the workflow file is missing", async () 
   assertEquals(getWrittenResources()[0].data.status, "blocked");
 });
 
-// ------------------------------------------------------------- waitRun
-
 const waitArgs = {
   owner: "dmc",
-  repo: "ai-infra",
+  repo: "my-app",
   workflow: "runner-selftest.yml",
   timeoutSeconds: 600,
   pollSeconds: 15,
@@ -561,28 +552,32 @@ function run(id: number, status: string, extra = {}) {
     workflow_id: "runner-selftest.yml",
     commit_sha: SHA,
     prettyref: "main",
-    html_url: `https://forgejo.test/dmc/ai-infra/actions/runs/${id - 54}`,
+    html_url: `https://forgejo.test/dmc/my-app/actions/runs/${id - 54}`,
     started: "2026-12-06T12:00:00Z",
     stopped: status === "running" ? null : "2026-12-06T12:05:00Z",
     ...extra,
   };
 }
 
-/** Answer a run by id with the states in order, the last one after that. */
-function withRunStates(fj: FakeForgejo, id: number, states: string[]) {
+function withRunStatesThenLast(fj: FakeForgejo, id: number, states: string[]) {
   let i = 0;
-  fj.on(new RegExp(`^GET /repos/dmc/ai-infra/actions/runs/${id}$`), () => {
-    const s = states[Math.min(i++, states.length - 1)];
-    return s === "502" || s === "429" ? { status: Number(s), text: "busy" } : {
-      status: 200,
-      body: run(id, s),
-    };
-  });
+  fj.overrideRoute(
+    new RegExp(`^GET /repos/dmc/my-app/actions/runs/${id}$`),
+    () => {
+      const s = states[Math.min(i++, states.length - 1)];
+      return s === "502" || s === "429"
+        ? { status: Number(s), text: "busy" }
+        : {
+          status: 200,
+          body: run(id, s),
+        };
+    },
+  );
 }
 
 function withJobs(fj: FakeForgejo, id: number, jobs: unknown[]) {
-  fj.on(
-    new RegExp(`^GET /repos/dmc/ai-infra/actions/runs/${id}/jobs$`),
+  fj.overrideRoute(
+    new RegExp(`^GET /repos/dmc/my-app/actions/runs/${id}/jobs$`),
     () => ({
       status: 200,
       body: jobs,
@@ -592,8 +587,8 @@ function withJobs(fj: FakeForgejo, id: number, jobs: unknown[]) {
 
 Deno.test("waitRun waits for a run by id and records its jobs", async () => {
   const { fj, context, getWrittenResources } = setup();
-  const c = clock();
-  withRunStates(fj, 120, ["waiting", "running", "success"]);
+  const c = sleepDrivenClock();
+  withRunStatesThenLast(fj, 120, ["waiting", "running", "success"]);
   withJobs(fj, 120, [
     { id: 300, name: "clone", status: "success", attempt: 1 },
     { id: 301, name: "root", status: "success", attempt: 1 },
@@ -605,7 +600,7 @@ Deno.test("waitRun waits for a run by id and records its jobs", async () => {
   assertEquals(c.sleeps, [15_000, 15_000]);
   assertEquals(fj.writes(), []);
   const d = getWrittenResources()[0];
-  assertEquals(d.name, "dmc--ai-infra--run--runner-selftest-yml");
+  assertEquals(d.name, "dmc--my-app--run--runner-selftest-yml");
   assertEquals(d.data.outcome, "success");
   assertEquals(d.data.runNumber, 66);
   assertEquals(d.data.waitedSeconds, 30);
@@ -615,19 +610,22 @@ Deno.test("waitRun waits for a run by id and records its jobs", async () => {
 
 Deno.test("waitRun fails on a failed run and keeps the failed job's log tail", async () => {
   const { fj, context, getWrittenResources } = setup();
-  withRunStates(fj, 120, ["failure"]);
+  withRunStatesThenLast(fj, 120, ["failure"]);
   withJobs(fj, 120, [
     { id: 300, name: "clone", status: "success", attempt: 1 },
     { id: 301, name: "root", status: "failure", attempt: 2 },
   ]);
-  fj.on(/^GET \/repos\/dmc\/ai-infra\/actions\/jobs\/301\/logs$/, () => ({
-    status: 200,
-    text: `a\nb\nsudo -n does not give root\n${TOKEN}\n`,
-  }));
+  fj.overrideRoute(
+    /^GET \/repos\/dmc\/my-app\/actions\/jobs\/301\/logs$/,
+    () => ({
+      status: 200,
+      text: `a\nb\nsudo -n does not give root\n${TOKEN}\n`,
+    }),
+  );
   const err = await assertRejects(
     () =>
       model.methods.waitRun.execute(
-        { ...waitArgs, runId: 120, _fetch: fj.fetcher, ...clock() },
+        { ...waitArgs, runId: 120, _fetch: fj.fetcher, ...sleepDrivenClock() },
         context,
       ),
     Error,
@@ -648,16 +646,19 @@ Deno.test("waitRun fails on a failed run and keeps the failed job's log tail", a
 
 Deno.test("waitRun with requireSuccess false records a failure without failing", async () => {
   const { fj, context, getWrittenResources } = setup();
-  withRunStates(fj, 120, ["cancelled"]);
+  withRunStatesThenLast(fj, 120, ["cancelled"]);
   withJobs(fj, 120, [{ id: 300, name: "clone", status: "cancelled" }]);
-  fj.on(/\/actions\/jobs\/300\/logs$/, () => ({ status: 500, text: "x" }));
+  fj.overrideRoute(
+    /\/actions\/jobs\/300\/logs$/,
+    () => ({ status: 500, text: "x" }),
+  );
   await model.methods.waitRun.execute(
     {
       ...waitArgs,
       runId: 120,
       requireSuccess: false,
       _fetch: fj.fetcher,
-      ...clock(),
+      ...sleepDrivenClock(),
     },
     context,
   );
@@ -670,8 +671,8 @@ Deno.test("waitRun with requireSuccess false records a failure without failing",
 
 Deno.test("waitRun times out, records it and fails", async () => {
   const { fj, context, getWrittenResources } = setup();
-  const c = clock();
-  withRunStates(fj, 120, ["running"]);
+  const c = sleepDrivenClock();
+  withRunStatesThenLast(fj, 120, ["running"]);
   const err = await assertRejects(
     () =>
       model.methods.waitRun.execute(
@@ -696,10 +697,10 @@ Deno.test("waitRun times out, records it and fails", async () => {
 
 Deno.test("waitRun reads again after HTTP 429 and 5xx", async () => {
   const { fj, context, getWrittenResources } = setup();
-  withRunStates(fj, 120, ["429", "502", "success"]);
+  withRunStatesThenLast(fj, 120, ["429", "502", "success"]);
   withJobs(fj, 120, []);
   await model.methods.waitRun.execute(
-    { ...waitArgs, runId: 120, _fetch: fj.fetcher, ...clock() },
+    { ...waitArgs, runId: 120, _fetch: fj.fetcher, ...sleepDrivenClock() },
     context,
   );
   assertEquals(getWrittenResources()[0].data.outcome, "success");
@@ -707,7 +708,7 @@ Deno.test("waitRun reads again after HTTP 429 and 5xx", async () => {
 
 Deno.test("waitRun fails at once on a missing run id", async () => {
   const { fj, context, getWrittenResources } = setup();
-  const c = clock();
+  const c = sleepDrivenClock();
   await assertRejects(
     () =>
       model.methods.waitRun.execute(
@@ -723,14 +724,14 @@ Deno.test("waitRun fails at once on a missing run id", async () => {
 
 Deno.test("waitRun refuses a run of another workflow", async () => {
   const { fj, context } = setup();
-  fj.on(/^GET \/repos\/dmc\/ai-infra\/actions\/runs\/77$/, () => ({
+  fj.overrideRoute(/^GET \/repos\/dmc\/my-app\/actions\/runs\/77$/, () => ({
     status: 200,
     body: run(77, "success", { workflow_id: "images.yml" }),
   }));
   await assertRejects(
     () =>
       model.methods.waitRun.execute(
-        { ...waitArgs, runId: 77, _fetch: fj.fetcher, ...clock() },
+        { ...waitArgs, runId: 77, _fetch: fj.fetcher, ...sleepDrivenClock() },
         context,
       ),
     Error,
@@ -740,29 +741,32 @@ Deno.test("waitRun refuses a run of another workflow", async () => {
 
 Deno.test("waitRun finds a push run by commit once it appears and takes the newest", async () => {
   const { fj, context, getWrittenResources } = setup();
-  const c = clock();
+  const c = sleepDrivenClock();
   let reads = 0;
-  fj.on(/^GET \/repos\/dmc\/ai-infra\/actions\/runs$/, (_m, _b, url) => {
-    assertEquals(url.searchParams.get("workflow_id"), "images.yml");
-    assertEquals(url.searchParams.get("head_sha"), SHA);
-    assertEquals(url.searchParams.get("event"), "push");
-    reads++;
-    const base = { workflow_id: "images.yml", event: "push" };
-    const list = reads === 1 ? [] : [
-      run(110, "success", base),
-      run(130, reads === 2 ? "running" : "success", base),
-      run(140, "success", { ...base, event: "pull_request" }),
-      run(150, "success", { ...base, commit_sha: SHA2 }),
-    ];
-    return {
-      status: 200,
-      // Forgejo counts runs past the first page in total_count.
-      body: {
-        total_count: list.length + (reads === 3 ? 60 : 0),
-        workflow_runs: list,
-      },
-    };
-  });
+  fj.overrideRoute(
+    /^GET \/repos\/dmc\/my-app\/actions\/runs$/,
+    (_m, _b, url) => {
+      assertEquals(url.searchParams.get("workflow_id"), "images.yml");
+      assertEquals(url.searchParams.get("head_sha"), SHA);
+      assertEquals(url.searchParams.get("event"), "push");
+      reads++;
+      const base = { workflow_id: "images.yml", event: "push" };
+      const list = reads === 1 ? [] : [
+        run(110, "success", base),
+        run(130, reads === 2 ? "running" : "success", base),
+        run(140, "success", { ...base, event: "pull_request" }),
+        run(150, "success", { ...base, commit_sha: SHA2 }),
+      ];
+      return {
+        status: 200,
+        // Forgejo counts runs past the first page in total_count.
+        body: {
+          total_count: list.length + (reads === 3 ? 60 : 0),
+          workflow_runs: list,
+        },
+      };
+    },
+  );
   withJobs(fj, 130, [{
     id: 1,
     name: "build (forgejo-runner)",
@@ -781,7 +785,7 @@ Deno.test("waitRun finds a push run by commit once it appears and takes the newe
   );
   assertEquals(reads, 3);
   const d = getWrittenResources()[0];
-  assertEquals(d.name, "dmc--ai-infra--run--images-yml");
+  assertEquals(d.name, "dmc--my-app--run--images-yml");
   assertEquals(d.data.runId, 130);
   assertEquals(d.data.matches, 2);
   assertEquals(d.data.truncated, true);
@@ -790,7 +794,7 @@ Deno.test("waitRun finds a push run by commit once it appears and takes the newe
 
 Deno.test("waitRun times out when no run appears for the commit", async () => {
   const { fj, context, getWrittenResources } = setup();
-  fj.on(/^GET \/repos\/dmc\/ai-infra\/actions\/runs$/, () => ({
+  fj.overrideRoute(/^GET \/repos\/dmc\/my-app\/actions\/runs$/, () => ({
     status: 200,
     body: { total_count: 0, workflow_runs: [] },
   }));
@@ -804,7 +808,7 @@ Deno.test("waitRun times out when no run appears for the commit", async () => {
           event: "push",
           timeoutSeconds: 30,
           _fetch: fj.fetcher,
-          ...clock(),
+          ...sleepDrivenClock(),
         },
         context,
       ),
