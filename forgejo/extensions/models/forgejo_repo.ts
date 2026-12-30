@@ -1134,7 +1134,7 @@ export const model = {
     waitRun: {
       description:
         "Wait until a Forgejo Actions run ends, reading it every pollSeconds up to timeoutSeconds, then record its state, its jobs and the last log lines of each failed or cancelled job. Name the run by runId (from dispatchWorkflow) or by headSha and event (a push, pull request or schedule run; the run may appear after the method starts). The run must belong to the workflow given. " +
-        "Fails when the run does not end in time, and, with requireSuccess (default), when it ends with any state but success. Network errors and HTTP 5xx are read again; other errors fail at once. Changes nothing in Forgejo. " +
+        "Fails when the run does not end in time, and, with requireSuccess (default), when it ends with any state but success. Network errors, HTTP 429 and HTTP 5xx are read again; other errors fail at once. Changes nothing in Forgejo. " +
         "It holds the model lock while it waits: give waits their own definition. Data name {owner}--{repo}--run--{stem}-{ext}. " +
         "Needs: a normal account's token with read:repository and read:user.",
       arguments: WaitRunArgs,

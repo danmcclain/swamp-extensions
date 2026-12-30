@@ -217,9 +217,9 @@ Repository work of a normal account. It refuses a site administrator's token
 
 It fails when the run does not end in time (always), and, with `requireSuccess`
 (default `true`), when it ends with any state but `success` (`failure`,
-`cancelled`, `skipped`). A network error or HTTP 5xx is read again; any other
-error fails at once. With `requireSuccess: false` a failed run is recorded and
-the method passes, so a later step can branch on `outcome`.
+`cancelled`, `skipped`). A network error, HTTP 429 or HTTP 5xx is read again;
+any other error fails at once. With `requireSuccess: false` a failed run is
+recorded and the method passes, so a later step can branch on `outcome`.
 
 swamp holds the model lock for the whole method run, so a wait of 30 minutes
 blocks every other method of the same definition. Give the waits their own
