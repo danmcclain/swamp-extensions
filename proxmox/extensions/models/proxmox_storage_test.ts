@@ -1,18 +1,12 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
-import {
-  createModelTestContext,
-  withMockedCommand,
-} from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { withMockedCommand } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { typedTestContext } from "./lib/test_context.ts";
 import { model } from "./proxmox_storage.ts";
 
 /** The model's own context type: swamp-testing's context types globalArgs loosely. */
 type Ctx = Parameters<typeof model.methods.downloadImage.execute>[1];
 
-/** createModelTestContext, with its context typed as the model's methods take it. */
-function testContext(options: Parameters<typeof createModelTestContext>[0]) {
-  const r = createModelTestContext(options);
-  return { ...r, context: r.context as unknown as Ctx };
-}
+const testContext = typedTestContext<Ctx>();
 
 const globalArgs = {
   apiUrl: "https://proxmox.test:8006",

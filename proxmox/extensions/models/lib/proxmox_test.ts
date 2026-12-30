@@ -6,10 +6,8 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "jsr:@std/assert@1";
-import {
-  createModelTestContext,
-  withMockedCommand,
-} from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { withMockedCommand } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { typedTestContext } from "./test_context.ts";
 import {
   authHeaders,
   buildHeaderConfig,
@@ -21,16 +19,9 @@ import {
 } from "./proxmox.ts";
 import { model as storageModel } from "../proxmox_storage.ts";
 
-/** createModelTestContext, with its context typed as the model's methods take it. */
-function testContext(options: Parameters<typeof createModelTestContext>[0]) {
-  const r = createModelTestContext(options);
-  return {
-    ...r,
-    context: r.context as unknown as Parameters<
-      typeof storageModel.methods.downloadImage.execute
-    >[1],
-  };
-}
+const testContext = typedTestContext<
+  Parameters<typeof storageModel.methods.downloadImage.execute>[1]
+>();
 
 const TOKEN_ID = "swamp@pve!automation";
 const TOKEN_SECRET = "11111111-2222-3333-4444-555555555555";

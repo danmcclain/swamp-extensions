@@ -3,27 +3,18 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1";
-import {
-  createModelTestContext,
-  withMockedCommand,
-} from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { withMockedCommand } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { typedTestContext } from "./lib/test_context.ts";
 import * as extras from "./proxmox_vm_extras.ts";
 import { model } from "./proxmox_vm.ts";
 
-/** createModelTestContext, with its context typed as the model's methods take it. */
-function testContext(options: Parameters<typeof createModelTestContext>[0]) {
-  const r = createModelTestContext(options);
-  return {
-    ...r,
-    context: r.context as unknown as
-      & extras.VmExtraContext
-      & extras.VmCheckContext,
-  };
-}
+const testContext = typedTestContext<
+  & extras.VmExtraContext
+  & extras.VmCheckContext
+>();
 
 const { vmExtraChecks, vmExtraExecute } = extras;
 
-/** The model's methods whose execute is in proxmox_vm_extras.ts. */
 const vmExtraMethods = Object.fromEntries(
   Object.keys(vmExtraExecute).map((m) => [
     m,
@@ -151,8 +142,6 @@ Deno.test("migrate throws when the VM is not found", async () => {
   );
 });
 
-// ---- createFromImage --------------------------------------------------------
-
 const createFromImage = vmExtraMethods.createFromImage;
 const baseCreateArgs = {
   vmName: "new-vm",
@@ -161,7 +150,6 @@ const baseCreateArgs = {
   diskStorage: "nfs",
 };
 
-/** The form body of one recorded curl call (read from its --data-binary file during the call), parsed. */
 function formBody(call: { body: string | null }): URLSearchParams {
   return new URLSearchParams(call.body ?? "");
 }
@@ -343,7 +331,6 @@ Deno.test("createFromImage accepts an inline resize (older Proxmox returns null)
   assertStringIncludes(calls[3].args.join(" "), "/qemu/300/config");
 });
 
-/** Run createFromImage expecting it to throw; return the error and the calls. */
 async function runCreateFailing(
   args: Record<string, unknown>,
   responses: Array<{ stdout: string; code: number }>,
@@ -447,8 +434,6 @@ Deno.test("createFromImage rejects a non-positive diskSize", () => {
   );
 });
 
-// ---- pre-flight checks ------------------------------------------------------
-
 const preflight = vmExtraChecks;
 type PreflightName = Exclude<
   keyof typeof preflight,
@@ -469,7 +454,6 @@ const MUTATING_METHODS = [
 ];
 const READ_ONLY_METHODS = ["listSnapshots", "getConfig"];
 
-/** Run one check for a method with raw method args and a queue of API responses. */
 async function runCheck(
   name: PreflightName,
   methodName: string,

@@ -96,7 +96,6 @@ export function isLinkedCloneRefusal(exitstatus: unknown): boolean {
     /base volume .* is still in use by linked clone/.test(exitstatus);
 }
 
-/** Wait, but not longer than until the run is cancelled. */
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve();
@@ -131,10 +130,8 @@ const CreateArgs = z.object({
   osType: z.string().optional().describe("OS type (default 'l26')"),
 });
 
-/** A Proxmox VM name: a DNS name. */
 const VM_DNS_NAME_RE = /^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$/;
 
-/** Proxmox storage id. */
 const STORAGE_ID_RE = /^[A-Za-z][A-Za-z0-9._-]{0,98}[A-Za-z0-9]$/;
 
 const CloneArgs = z.object({
@@ -482,7 +479,6 @@ function runTask(g: VmGlobalArgs, auth: PveAuth, upid: unknown) {
   return waitForTask(g.apiUrl, g.node, upid, auth, tlsOptions(g));
 }
 
-/** Swamp model definition for `@dmc/proxmox/vm`. */
 // The arguments of the methods whose execute is in proxmox_vm_extras.ts. They
 // are here, with each method's description, because swamp extension push lists
 // a method's description and arguments only from the behavior's own file.
@@ -505,7 +501,7 @@ export const CreateFromImageArgs = z.object({
     "Cloud-init username (e.g., rocky)",
   ),
   sshKeys: z.string().optional().describe(
-    "URL-encoded SSH public key(s) for cloud-init",
+    "SSH public key(s) for cloud-init, as plain text (one per line). The method URL-encodes them.",
   ),
   ipConfig: z.string().default("ip=dhcp").describe(
     "Cloud-init IP config (ip=dhcp or ip=x.x.x.x/24,gw=x.x.x.1)",
@@ -550,7 +546,7 @@ export const ConfigureCloudInitArgs = z.object({
   vmName: z.string().describe("VM name"),
   ciUser: z.string().optional().describe("Cloud-init username"),
   sshKeys: z.string().optional().describe(
-    "URL-encoded SSH public key(s)",
+    "SSH public key(s), as plain text (one per line). The method URL-encodes them.",
   ),
   ipConfig: z.string().optional().describe(
     "IP config (ip=dhcp or ip=x.x.x.x/24,gw=x.x.x.1)",
@@ -1082,7 +1078,6 @@ export const model = {
         const vm = (await listVms(g, auth)).find((v) => v.name === vmName);
 
         if (!vm) {
-          // Already gone: succeed, and mark stored data deleted if we have it.
           log.info("VM {vmName} not found, nothing to delete", { vmName });
           const prior = context.readResource
             ? await context.readResource(vmName)
@@ -1145,7 +1140,6 @@ export const model = {
         let waiting = false;
         const canRetry = (e: unknown) =>
           waiting && e instanceof NoAnswerError && Date.now() < deadline;
-        /** A read that a short outage does not end, once the wait has begun. */
         const read = async <T>(call: () => Promise<T>): Promise<T> => {
           while (true) {
             try {
@@ -1165,7 +1159,6 @@ export const model = {
           await read(() => assertVmidFree(g, auth, vm.vmid));
           return true;
         };
-        /** False when the template is gone; fails when it is another VM. */
         const stillThere = async (): Promise<boolean> => {
           const vms = await read(() => listVms(g, auth));
           if (await isGone(vms)) return false;
@@ -1180,11 +1173,10 @@ export const model = {
           }
           return true;
         };
-        /** One attempt. True when the VM is gone, false to try again. */
-        const attempt = async (): Promise<boolean> => {
+        const attempt = async (): Promise<"gone" | "retry"> => {
           if (waiting && !await stillThere()) {
             log.info("VM {vmid} is gone already", { vmid: vm.vmid });
-            return true;
+            return "gone";
           }
           context.signal?.throwIfAborted();
           log.info("Sending delete command for VM {vmid}", { vmid: vm.vmid });
@@ -1201,7 +1193,7 @@ export const model = {
             // Proxmox can have started this delete: look again before another.
             if (!canRetry(e)) throw e;
             await pause((e as Error).message);
-            return false;
+            return "retry";
           }
           const taskResult = await read(() => runTask(g, auth, upid));
           if (taskResult.success) {
@@ -1209,7 +1201,7 @@ export const model = {
               vmid: vm.vmid,
               polls: taskResult.pollCount,
             });
-            return true;
+            return "gone";
           }
           if (
             !isLinkedCloneRefusal(taskResult.exitstatus) ||
@@ -1226,13 +1218,13 @@ export const model = {
           }
           waiting = true;
           await pause(`VM ${vm.vmid} still has a linked clone`);
-          return false;
+          return "retry";
         };
 
         context.signal?.throwIfAborted();
         while (true) {
           try {
-            if (await attempt()) break;
+            if (await attempt() === "gone") break;
           } catch (e) {
             // Someone else can delete the template between two calls of an
             // attempt, and the second one then fails.

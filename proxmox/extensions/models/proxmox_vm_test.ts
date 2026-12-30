@@ -9,6 +9,7 @@ import {
   createModelTestContext,
   withMockedCommand,
 } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { typedTestContext } from "./lib/test_context.ts";
 import * as vmModule from "./proxmox_vm.ts";
 import { model } from "./proxmox_vm.ts";
 import * as extras from "./proxmox_vm_extras.ts";
@@ -18,11 +19,7 @@ type Ctx =
   & Parameters<typeof model.methods.lookup.execute>[1]
   & Parameters<typeof model.methods.createFromImage.execute>[1];
 
-/** createModelTestContext, with its context typed as the model's methods take it. */
-function testContext(options: Parameters<typeof createModelTestContext>[0]) {
-  const r = createModelTestContext(options);
-  return { ...r, context: r.context as unknown as Ctx };
-}
+const testContext = typedTestContext<Ctx>();
 
 const { vmExtraChecks, vmExtraExecute } = extras;
 
@@ -525,7 +522,7 @@ Deno.test("delete stops at an outage before or after the wait", async () => {
   const down = new Broken({ curl: 7 });
   const list = "GET /nodes/pve/qemu";
   const cases: Array<[Record<string, unknown>, string, number]> = [
-    [{ [list]: [{ data: [TPL] }, down] }, "code 7", 1], // to the end
+    [{ [list]: [{ data: [TPL] }, down] }, "code 7", 1], // down repeats as the last answer
     [{ [list]: down }, "code 7", 0],
     [{ "DELETE /nodes/pve/qemu/9200": down }, "code 7", 1],
     [{ [TASK]: down }, "code 7", 1],
@@ -695,8 +692,6 @@ Deno.test("valid-connection rejects credentials in apiUrl and skips unresolved v
   });
   assert(unresolved.pass);
 });
-
-// ---- clone and convertToTemplate ---------------------------------------------
 
 interface SeenWithBody extends Seen {
   body: string | null;
@@ -984,8 +979,6 @@ Deno.test("shutdown arguments: timeoutSeconds defaults to 300 and stays in 10..3
   assertFalse(args.safeParse({ vmName: "x", timeoutSeconds: 4000 }).success);
   assertFalse(args.safeParse({ vmName: "x", timeoutSeconds: 30.5 }).success);
 });
-
-// ---- readHostKey and the kept pool (2026.12.06.1) ----
 
 /** A throwaway test key, made for this fixture only. */
 const FIXTURE_KEY =

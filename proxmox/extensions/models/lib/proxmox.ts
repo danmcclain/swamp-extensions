@@ -105,8 +105,17 @@ export function pinnedCaCert(tls: TlsOptions | undefined): string | null {
  */
 export class NoAnswerError extends Error {}
 
-/** curl: no DNS answer, no connection, or a connection that broke. */
-const NO_ANSWER_CURL = [6, 7, 18, 28, 35, 52, 55, 56];
+/** curl exit codes that mean Proxmox did not answer. */
+const NO_ANSWER_CURL: Record<number, string> = {
+  6: "COULDNT_RESOLVE_HOST",
+  7: "COULDNT_CONNECT",
+  18: "PARTIAL_FILE",
+  28: "OPERATION_TIMEDOUT",
+  35: "SSL_CONNECT_ERROR",
+  52: "GOT_NOTHING",
+  55: "SEND_ERROR",
+  56: "RECV_ERROR",
+};
 
 /** Gateway errors, and pveproxy's own codes (595 to 599) for a node that it
  *  cannot reach. A plain 500 is an answer: Proxmox uses it for real errors. */
@@ -116,7 +125,6 @@ function httpError(status: number, message: string): Error {
     : new Error(message);
 }
 
-/** A request for fetchWithCurl. */
 export interface CurlRequest {
   method?: string;
   headers?: Record<string, string>;
@@ -140,49 +148,39 @@ export async function fetchWithCurl(url: string, options: CurlRequest) {
   let bodyPath: string | undefined;
   try {
     if (caCert !== null) {
-      // @ts-ignore - Deno API
       caPath = await Deno.makeTempFile({ prefix: "pve-ca-", suffix: ".pem" });
-      // @ts-ignore - Deno API
       await Deno.writeTextFile(caPath, caCert, { mode: 0o600 });
       args.push("--cacert", caPath);
     }
     if (config !== null) {
-      // @ts-ignore - Deno API
       configPath = await Deno.makeTempFile({ prefix: "pve-curl-" });
-      // @ts-ignore - Deno API
       await Deno.writeTextFile(configPath, config, { mode: 0o600 });
       args.push("-K", configPath);
     }
     if (body) {
       // The body can hold cloud-init secrets (a password or keys), so it goes in
       // a 0600 file like the headers: an argument shows in `ps`.
-      // @ts-ignore - Deno API
       bodyPath = await Deno.makeTempFile({ prefix: "pve-body-" });
-      // @ts-ignore - Deno API
       await Deno.writeTextFile(bodyPath, body, { mode: 0o600 });
       args.push("--data-binary", `@${bodyPath}`);
     }
     args.push("-i", url);
     return await runCurl(args);
   } finally {
-    // @ts-ignore - Deno API
     if (bodyPath) await Deno.remove(bodyPath).catch(() => {});
-    // @ts-ignore - Deno API
     if (configPath) await Deno.remove(configPath).catch(() => {});
-    // @ts-ignore - Deno API
     if (caPath) await Deno.remove(caPath).catch(() => {});
   }
 }
 
 async function runCurl(args: string[]) {
-  // @ts-ignore - Deno API
   const command = new Deno.Command("curl", { args });
   const { code, stdout, stderr } = await command.output();
 
   if (code !== 0) {
     const errorText = new TextDecoder().decode(stderr);
     const message = `curl failed with code ${code}: ${errorText}`;
-    throw NO_ANSWER_CURL.includes(code)
+    throw code in NO_ANSWER_CURL
       ? new NoAnswerError(message)
       : new Error(message);
   }
@@ -261,6 +259,16 @@ export async function waitForTask(
 /** True when `value` is a still-unresolved `${{ ... }}` vault/CEL reference. */
 export function isUnresolvedRef(value: unknown): boolean {
   return typeof value === "string" && value.includes("${{");
+}
+
+export function stringArg(
+  ctx: { unresolvedMethodArgs?: Record<string, unknown> },
+  name: string,
+): string | undefined {
+  const v = ctx.unresolvedMethodArgs?.[name];
+  return typeof v === "string" && v.length > 0 && !isUnresolvedRef(v)
+    ? v
+    : undefined;
 }
 
 /**
@@ -445,7 +453,8 @@ export async function getVmIpWithRetry(
         tls: tlsOptions(conn),
       });
     } catch {
-      response = null; // transport error: the guest agent is not reachable yet
+      // Any curl failure, not only no answer: a bad caCert also retries.
+      response = null;
     }
     if (response?.ok) {
       let interfaces: unknown = null;
@@ -501,10 +510,6 @@ export function renderTemplate(
   );
 }
 
-/**
- * Method logger: forwards structured messages to `context.logger` and keeps a
- * rendered copy for the resource `logs` field.
- */
 /** The parts of swamp's method logger this module calls. */
 interface LoggerLike {
   info(template: string, props?: Record<string, unknown>): void;
@@ -512,6 +517,10 @@ interface LoggerLike {
   warning?(template: string, props?: Record<string, unknown>): void;
 }
 
+/**
+ * Method logger: forwards structured messages to `context.logger` and keeps a
+ * rendered copy for the resource `logs` field.
+ */
 export function createMethodLogger(context: { logger?: unknown }) {
   const logger = context.logger as LoggerLike | undefined;
   const lines: string[] = [];

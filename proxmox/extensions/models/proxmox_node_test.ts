@@ -1,3 +1,4 @@
+import type { z } from "npm:zod@4";
 import {
   assert,
   assertEquals,
@@ -6,10 +7,8 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "jsr:@std/assert@1";
-import {
-  createModelTestContext,
-  withMockedCommand,
-} from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { withMockedCommand } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { typedTestContext } from "./lib/test_context.ts";
 import {
   guestNode,
   model,
@@ -22,11 +21,7 @@ import {
 /** The model's own context type: swamp-testing's context types globalArgs loosely. */
 type Ctx = Parameters<typeof model.methods.status.execute>[1];
 
-/** createModelTestContext, with its context typed as the model's methods take it. */
-function testContext(options: Parameters<typeof createModelTestContext>[0]) {
-  const r = createModelTestContext(options);
-  return { ...r, context: r.context as unknown as Ctx };
-}
+const testContext = typedTestContext<Ctx>();
 
 const TOKEN_ID = "swamp@pve!automation";
 const TOKEN_SECRET = "11111111-2222-3333-4444-555555555555";
@@ -858,8 +853,6 @@ Deno.test("permissions reports an HTTP error with the status", async () => {
   assertEquals(getWrittenResources().length, 0);
 });
 
-// ensureSnapshotAccess ------------------------------------------------------
-
 const ACCESS_TOKEN_ID = "swamp-patch@pve!patch";
 const ACCESS_SECRET = "22222222-3333-4444-5555-666666666666";
 const ACCESS_COMMENT = "managed by @dmc/proxmox ensureSnapshotAccess";
@@ -990,12 +983,10 @@ function presentState(over: Partial<FakePve> = {}): FakePve {
   });
 }
 
-/** Form fields of a request body as a plain object. */
 function formOf(body: string | null): Record<string, string> {
   return Object.fromEntries(new URLSearchParams(body ?? ""));
 }
 
-/** A token's privileges on a pool path or a guest: the role of its ACL on that pool, plus any extras. */
 function tokenPrivileges(st: FakePve, path: string, tokenId: string): string[] {
   if (!/^\/(vms|pool)\//.test(path)) {
     const grant = st.acl.find((a) =>
@@ -1030,7 +1021,6 @@ function tokenPrivileges(st: FakePve, path: string, tokenId: string): string[] {
   return [...new Set([...fromPool, ...own])];
 }
 
-/** The `/access/permissions` payload for the caller, or for a token when `userid` is set. */
 function permissionsFor(st: FakePve, path: string, userid: string | null) {
   const names = userid
     ? tokenPrivileges(st, path, userid)
@@ -1040,7 +1030,6 @@ function permissionsFor(st: FakePve, path: string, userid: string | null) {
     : {};
 }
 
-/** Answer one API call from `st`, applying writes to it. Undefined for an unknown route. */
 function apiRoute(
   st: FakePve,
   method: string,
@@ -1210,20 +1199,19 @@ async function ensure(
   };
 }
 
-/** Arguments as the method sees them, with schema defaults applied. */
 function accessArgs(input: Record<string, unknown>) {
   return model.methods.ensureSnapshotAccess.arguments.parse(input);
 }
 
-// deno-lint-ignore no-explicit-any
-type Data = any;
+type Resources = typeof model.resources;
 
-/** Data of the first written resource with this spec name. */
-function writtenData(
+function writtenData<K extends keyof Resources>(
   written: Array<{ specName: string; data: unknown }>,
-  specName: string,
-): Data {
-  return written.find((w) => w.specName === specName)?.data;
+  specName: K,
+): z.infer<Resources[K]["schema"]> {
+  const data = written.find((w) => w.specName === specName)?.data;
+  if (data === undefined) throw new Error(`no ${specName} resource written`);
+  return data as z.infer<Resources[K]["schema"]>;
 }
 
 const writesOf = (seen: Seen[]) => seen.filter((s) => s.method !== "GET");
@@ -1298,7 +1286,6 @@ Deno.test("ensureSnapshotAccess live on an empty cluster writes the exact sequen
     propagate: "0",
   });
 
-  // Verification reads the token's privileges on each guest after the writes.
   assertEquals(
     r.seen.slice(-2).map((s) => {
       const q = new URL(s.url).searchParams;
@@ -1557,12 +1544,12 @@ Deno.test("ensureSnapshotAccess keeps the token secret when the token ACL write 
   const rec = writtenData(r.written, "snapshotAccess");
   assertEquals(rec.status, "failed");
   assertEquals(
-    rec.actions.find((a: { action: string }) => a.action === "aclToken").state,
+    rec.actions.find((a: { action: string }) => a.action === "aclToken")?.state,
     "failed",
   );
   assertEquals(
     rec.actions.find((a: { action: string }) => a.action === "createToken")
-      .state,
+      ?.state,
     "applied",
   );
   assertEquals(
@@ -1622,7 +1609,7 @@ for (
     assertEquals(
       writtenData(r.written, "snapshotAccess").actions.find(
         (a: { action: string }) => a.action === "createToken",
-      ).state,
+      )?.state,
       "failed",
     );
     const writes = writesOf(r.seen);
@@ -1659,7 +1646,7 @@ Deno.test("ensureSnapshotAccess adds only the token ACL when the rest is in plac
   assertEquals(dryRec.verified, []);
   assertEquals(
     dryRec.actions.find((a: { action: string }) => a.action === "aclToken")
-      .state,
+      ?.state,
     "planned",
   );
 
@@ -1814,8 +1801,6 @@ Deno.test("ensureSnapshotAccess says the secret is lost when it cannot be stored
   assertFalse(message.includes(ACCESS_SECRET));
   assertFalse(JSON.stringify(getLogs()).includes(ACCESS_SECRET));
 });
-
-// ensureSnapshotAccess with clusterAudit -------------------------------------
 
 const AUDIT_ROLE = {
   roleid: "SwampPatchAudit",
@@ -2075,8 +2060,6 @@ Deno.test("ensureSnapshotAccess arguments refuse an audit role that is the snaps
   assert(args.safeParse({ auditRole: "PatchAudit" }).success);
 });
 
-// clusterHealth ---------------------------------------------------------------
-
 const CLUSTER_OK = [
   {
     type: "cluster",
@@ -2108,7 +2091,6 @@ const CLUSTER_OK = [
   },
 ];
 
-/** CLUSTER_OK with `patch` applied to the entry named `name`. */
 function clusterWith(name: string, patch: Record<string, unknown>) {
   return CLUSTER_OK.map((e) => e.name === name ? { ...e, ...patch } : e);
 }
@@ -2268,8 +2250,6 @@ Deno.test("clusterHealth refuses an unsafe node argument or configured node", as
   );
 });
 
-// ---- ensureTokenAccess ----------------------------------------------------------
-
 const WORK_TOKEN_ID = "worker@pve!work";
 const WORK_COMMENT = "managed by @dmc/proxmox ensureTokenAccess";
 const POOL_PRIVS = [
@@ -2285,7 +2265,6 @@ const BRIDGE_PATH = "/sdn/zones/localnetwork/vmbr0";
 const TEMPLATE_PATH = "/vms/9000";
 const TEMPLATE_PRIVS = ["VM.Audit", "VM.Clone"];
 
-/** The example policy every test starts from: user, token, data name and pool grant. */
 const WORK_POLICY = {
   name: "work",
   user: "worker@pve",
@@ -2293,12 +2272,10 @@ const WORK_POLICY = {
   pool: { name: "work", role: "WorkPool", privileges: POOL_PRIVS },
 };
 
-/** The template grant for `vmids`. */
 function workTemplates(vmids: number[]) {
   return { vmids, role: "WorkTemplate", privileges: TEMPLATE_PRIVS };
 }
 
-/** Arguments as ensureTokenAccess sees them: the example policy, `input`, schema defaults. */
 function tokenArgs(input: Record<string, unknown>): Record<string, unknown> {
   return model.methods.ensureTokenAccess.arguments.parse({
     ...WORK_POLICY,
@@ -2306,7 +2283,6 @@ function tokenArgs(input: Record<string, unknown>): Record<string, unknown> {
   });
 }
 
-/** Storage and bridge grants, and template 9000. */
 function fullTokenArgs(over: Record<string, unknown> = {}) {
   return tokenArgs({
     grants: [
@@ -2637,7 +2613,6 @@ Deno.test("ensureTokenAccess live writes each role, ACL (propagate 0) and the to
   ]);
   const token = writtenData(r.written, "accessToken");
   assertEquals(token.tokenId, WORK_TOKEN_ID);
-  // The definition's name names the data: {name}-access and {name}-token.
   assertEquals(
     r.written.filter((w) => ["tokenAccess", "accessToken"].includes(w.specName))
       .map((w) => w.name).sort(),

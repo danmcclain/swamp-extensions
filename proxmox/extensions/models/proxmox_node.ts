@@ -43,7 +43,6 @@ interface Ctx {
   ) => Promise<{ name: string }>;
 }
 
-/** Snapshot tasks are short; give up after this long. */
 const SNAPSHOT_TASK_TIMEOUT_SECONDS = 600;
 
 /** Proxmox snapshot names: a letter, then letters, digits, `_` or `-`. */
@@ -67,14 +66,12 @@ const SNAPSHOT_ROLE_PRIVILEGES = [
   "VM.Snapshot.Rollback",
 ];
 
-/** Privileges of the cluster-audit role (`clusterAudit`): exactly Sys.Audit. */
 const AUDIT_ROLE_PRIVILEGES = ["Sys.Audit"];
 
 /** Where the cluster-audit role is granted, with propagate 0: `/` itself, so the token may
  *  read /cluster/status and nothing below `/` (no node, guest, pool or storage path). */
 const AUDIT_ACL_PATH = "/";
 
-/** Comment stamped on each object `ensureSnapshotAccess` creates. */
 const SNAPSHOT_ACCESS_COMMENT = "managed by @dmc/proxmox ensureSnapshotAccess";
 
 /** `name@pve`: the pve realm only, so `root@pam` and every other @pam user is refused. */
@@ -83,13 +80,10 @@ const PVE_USER_RE = /^[a-z][a-z0-9._-]{0,63}@pve$/;
 /** API token name (the part after `!`). */
 const TOKEN_NAME_RE = /^[A-Za-z][A-Za-z0-9._-]{1,63}$/;
 
-/** Role name: letters, digits, `_` or `-`. */
 const ROLE_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 
-/** Built-in role names that `ensureSnapshotAccess` never uses as its role. */
 const RESERVED_ROLE_NAMES = ["administrator", "noaccess"];
 
-/** Actions `ensureSnapshotAccess` plans, in the order it runs them. */
 const ACCESS_ACTIONS = [
   "createRole",
   "createAuditRole",
@@ -116,13 +110,10 @@ const DENIED_TOKEN_PRIVILEGES = [
   "User.Modify",
 ];
 
-/** Comment stamped on each object `ensureTokenAccess` creates. */
 const TOKEN_ACCESS_COMMENT = "managed by @dmc/proxmox ensureTokenAccess";
 
-/** The `name` of an `ensureTokenAccess` run: its data is `{name}-access` and `{name}-token`. */
 const ACCESS_NAME_RE = /^[a-z][a-z0-9-]{0,47}$/;
 
-/** Actions `ensureTokenAccess` records. Each grant adds a createRole, aclUser and aclToken. */
 const TOKEN_ACCESS_ACTIONS = [
   "createRole",
   "updateRole",
@@ -207,7 +198,6 @@ const UseridArg = z.string().regex(
   "userid must be user@realm or user@realm!tokenname",
 ).describe("User or token to read (default: the caller)");
 
-/** A custom role name: never a built-in (PVE*, Administrator, NoAccess). */
 function customRoleArg() {
   return z.string()
     .regex(
@@ -220,13 +210,10 @@ function customRoleArg() {
     );
 }
 
-/** A custom role name with a default. */
 function roleArg(defaultName: string, description: string) {
   return customRoleArg().default(defaultName).describe(description);
 }
 
-/** The exact privileges of one custom role: Proxmox privilege names, none repeated, none that
- *  changes access or reaches a node's shell (DENIED_TOKEN_PRIVILEGES). */
 const PrivilegesArg = z.array(
   z.string().regex(
     PRIVILEGE_NAME_RE,
@@ -245,7 +232,6 @@ const PrivilegesArg = z.array(
     } (they change access or reach a node's shell)`,
   );
 
-/** An ACL path to grant on. */
 const AclPathArg = z.string()
   .regex(
     ACL_PATH_RE,
@@ -511,16 +497,16 @@ const AccessTokenSchema = z.object({
   createdAt: z.string(),
 });
 
-/** The snapshot role on the pool and, with clusterAudit, the audit role on `/`. */
 function snapshotAccessSpec(args: EnsureArgs): AccessSpec {
-  const grants: AccessGrant[] = [{
+  const poolGrant: AccessGrant = {
     path: `/pool/${args.pool}`,
     role: args.role,
     privileges: SNAPSHOT_ROLE_PRIVILEGES,
     names: { role: "createRole", userAcl: "aclUser", tokenAcl: "aclToken" },
-  }];
+  };
+  const otherGrants: AccessGrant[] = [];
   if (args.clusterAudit) {
-    grants.push({
+    otherGrants.push({
       path: AUDIT_ACL_PATH,
       role: args.auditRole,
       privileges: AUDIT_ROLE_PRIVILEGES,
@@ -538,26 +524,26 @@ function snapshotAccessSpec(args: EnsureArgs): AccessSpec {
     tokenName: args.tokenName,
     pool: args.pool,
     members: [...args.members].sort((a, b) => a - b),
-    grants,
+    poolGrant,
+    otherGrants,
     templates: [],
     updateRoles: false,
   };
 }
 
-/** The pool grant, then the other grants in their order, then each template, sorted. */
 function tokenAccessSpec(args: TokenAccessArgs): AccessSpec {
   const names = {
     role: "createRole",
     userAcl: "aclUser",
     tokenAcl: "aclToken",
   };
-  const grants: AccessGrant[] = [
-    {
-      path: `/pool/${args.pool.name}`,
-      role: args.pool.role,
-      privileges: args.pool.privileges,
-      names,
-    },
+  const poolGrant: AccessGrant = {
+    path: `/pool/${args.pool.name}`,
+    role: args.pool.role,
+    privileges: args.pool.privileges,
+    names,
+  };
+  const otherGrants: AccessGrant[] = [
     ...args.grants.map((x) => ({
       path: x.path,
       role: x.role,
@@ -567,7 +553,7 @@ function tokenAccessSpec(args: TokenAccessArgs): AccessSpec {
   ];
   const templates = [...(args.templates?.vmids ?? [])].sort((a, b) => a - b);
   for (const vmid of templates) {
-    grants.push({
+    otherGrants.push({
       path: `/vms/${vmid}`,
       role: args.templates!.role,
       privileges: args.templates!.privileges,
@@ -581,7 +567,8 @@ function tokenAccessSpec(args: TokenAccessArgs): AccessSpec {
     tokenName: args.tokenName,
     pool: args.pool.name,
     members: [...args.members].sort((a, b) => a - b),
-    grants,
+    poolGrant,
+    otherGrants,
     templates,
     updateRoles: args.updateRoles,
   };
@@ -600,23 +587,26 @@ interface AccessAction {
 
 /** Map the /nodes/{node}/status payload onto the `status` resource shape. */
 export function parseNodeStatus(d: unknown) {
-  // deno-lint-ignore no-explicit-any
-  const s = d as any;
+  const s = isPlainObject(d) ? d : {};
+  const memory = isPlainObject(s.memory) ? s.memory : {};
+  const cpuinfo = isPlainObject(s.cpuinfo) ? s.cpuinfo : {};
+  const { total, used } = memory;
+  const { cpus } = cpuinfo;
   if (
-    typeof s?.memory?.total !== "number" ||
-    typeof s?.memory?.used !== "number" ||
-    typeof s?.cpuinfo?.cpus !== "number"
+    typeof total !== "number" ||
+    typeof used !== "number" ||
+    typeof cpus !== "number"
   ) {
     throw new Error(
       "Unexpected /status response from Proxmox: missing memory or cpuinfo",
     );
   }
   return {
-    memoryTotal: s.memory.total,
-    memoryUsed: s.memory.used,
-    memoryFree: s.memory.total - s.memory.used,
+    memoryTotal: total,
+    memoryUsed: used,
+    memoryFree: total - used,
     cpuUsage: typeof s.cpu === "number" ? s.cpu : 0,
-    cpuCount: s.cpuinfo.cpus,
+    cpuCount: cpus,
     uptime: typeof s.uptime === "number" ? s.uptime : 0,
   };
 }
@@ -723,25 +713,20 @@ interface AclInfo {
   propagate: unknown;
 }
 
-/** What `ensureSnapshotAccess` reads before it plans anything. */
 interface AccessState {
   roles: RoleInfo[];
   users: UserInfo[];
   acl: AclInfo[];
   pools: string[];
-  /** vmid -> pool name; "" when the guest is in no pool. */
-  guestPools: Map<number, string>;
-  /** vmids of the guests that are templates. */
+  poolByVmid: Map<number, string | null>;
   templates: Set<number>;
 }
 
-/** A privilege a check needs; `A|B` is met by either one. */
 interface PrivilegeNeed {
   path: string;
-  privilege: string;
+  anyOf: string[];
 }
 
-/** A Proxmox object payload; throws unless `value` is a plain object. */
 function asRecord(value: unknown, what: string): Record<string, unknown> {
   if (!isPlainObject(value)) {
     throw new Error(`Unexpected ${what} response from Proxmox`);
@@ -749,7 +734,6 @@ function asRecord(value: unknown, what: string): Record<string, unknown> {
   return value;
 }
 
-/** A Proxmox list payload; throws unless `data` is an array. */
 function asList(data: unknown, what: string): unknown[] {
   if (!Array.isArray(data)) {
     throw new Error(`Unexpected ${what} response from Proxmox (not an array)`);
@@ -818,7 +802,6 @@ function parseUsers(data: unknown): UserInfo[] {
   });
 }
 
-/** Parse `/access/acl`. */
 function parseAcl(data: unknown): AclInfo[] {
   const what = "/access/acl";
   return asList(data, what).map((item) => {
@@ -833,7 +816,6 @@ function parseAcl(data: unknown): AclInfo[] {
   });
 }
 
-/** Parse `/pools` into pool names. */
 function parsePoolIds(data: unknown): string[] {
   const what = "/pools";
   return asList(data, what).map((item) =>
@@ -841,21 +823,22 @@ function parsePoolIds(data: unknown): string[] {
   );
 }
 
-/** Parse `/cluster/resources?type=vm` into vmid -> pool name ("" when in no pool). */
-function parseGuestPools(data: unknown): Map<number, string> {
+function parseGuestPools(data: unknown): Map<number, string | null> {
   const what = "/cluster/resources";
-  const pools = new Map<number, string>();
+  const pools = new Map<number, string | null>();
   for (const item of asList(data, what)) {
     const guest = asRecord(item, what);
     const vmid = Number(guest.vmid);
     if (Number.isInteger(vmid)) {
-      pools.set(vmid, typeof guest.pool === "string" ? guest.pool : "");
+      pools.set(
+        vmid,
+        typeof guest.pool === "string" && guest.pool !== "" ? guest.pool : null,
+      );
     }
   }
   return pools;
 }
 
-/** Parse `/cluster/resources?type=vm` into the vmids of the templates. */
 function parseTemplateIds(data: unknown): Set<number> {
   const what = "/cluster/resources";
   const ids = new Set<number>();
@@ -867,7 +850,6 @@ function parseTemplateIds(data: unknown): Set<number> {
   return ids;
 }
 
-/** Read everything the plan needs. GET only. */
 async function readAccessState(
   g: NodeGlobalArgs,
   auth: ProxmoxAuth,
@@ -887,7 +869,7 @@ async function readAccessState(
     users,
     acl,
     pools,
-    guestPools: parseGuestPools(guests),
+    poolByVmid: parseGuestPools(guests),
     templates: parseTemplateIds(guests),
   };
 }
@@ -919,52 +901,34 @@ async function readPrivileges(
     .sort(codeOrder);
 }
 
-/** One custom role granted on one ACL path, to the user and to the token, with propagate 0. */
 interface AccessGrant {
-  /** The ACL path, e.g. `/pool/patch`, `/` or `/storage/nfs`. */
   path: string;
-  /** The custom role; it must hold exactly `privileges`. */
   role: string;
   privileges: string[];
-  /** The action names this grant records for its role, user ACL and token ACL. */
   names: { role: string; userAcl: string; tokenAcl: string };
 }
 
-/** What one ensure-access run makes: a user, its token, one pool and the grants. */
 interface AccessSpec {
-  /** The method name, for messages. */
   method: string;
-  /** Comment stamped on each object the run creates. */
   comment: string;
   user: string;
   tokenName: string;
   pool: string;
-  /** Requested pool members, sorted. */
   members: number[];
-  /** grants[0] is the pool grant on `/pool/{pool}`; its privileges hold on each pool guest. */
-  grants: AccessGrant[];
-  /** Guests that must exist, be templates and stay out of `pool` (each has its own grant). */
+  /** The grant on `/pool/{pool}`. Its privileges hold on each guest in the pool. */
+  poolGrant: AccessGrant;
+  otherGrants: AccessGrant[];
   templates: number[];
-  /** Add missing privileges to an existing role instead of blocking; extra ones still block. */
   updateRoles: boolean;
 }
 
-/** One planned or present action, with what it needs to run. */
-interface AccessStep {
-  record: AccessAction;
-  kind:
-    | "role"
-    | "roleUpdate"
-    | "user"
-    | "pool"
-    | "members"
-    | "userAcl"
-    | "token"
-    | "tokenAcl";
-  grant?: AccessGrant;
-}
+type GrantStepKind = "role" | "roleUpdate" | "userAcl" | "tokenAcl";
+type PlainStepKind = "user" | "pool" | "members" | "token";
 
-/** What `planAccess` decided. */
+type AccessStep =
+  | { record: AccessAction; kind: GrantStepKind; grant: AccessGrant }
+  | { record: AccessAction; kind: PlainStepKind };
+
 interface AccessPlan {
   blockers: string[];
   steps: AccessStep[];
@@ -972,46 +936,38 @@ interface AccessPlan {
   extraMembers: number[];
 }
 
-/** The grant on the pool path. */
-function poolGrant(spec: AccessSpec): AccessGrant {
-  return spec.grants[0];
-}
-
-/** Requested guests that exist and are in no pool yet: the ones `addMembers` adds. */
 function guestsToAdd(
   members: number[],
-  guestPools: Map<number, string>,
+  poolByVmid: Map<number, string | null>,
 ): number[] {
-  return members.filter((vmid) => guestPools.get(vmid) === "");
+  return members.filter((vmid) => poolByVmid.get(vmid) === null);
 }
 
-/** The privileges the caller must hold before any write. */
 function callerNeeds(spec: AccessSpec, state: AccessState): PrivilegeNeed[] {
-  const aclPath = poolGrant(spec).path;
+  const aclPath = spec.poolGrant.path;
   const needs: PrivilegeNeed[] = [
-    { path: "/access", privilege: "Sys.Audit" },
-    { path: "/access", privilege: "Sys.Modify" },
-    { path: "/access/groups", privilege: "User.Modify" },
-    { path: aclPath, privilege: "Pool.Allocate" },
-    { path: aclPath, privilege: "Pool.Audit" },
-    { path: aclPath, privilege: "Permissions.Modify" },
+    { path: "/access", anyOf: ["Sys.Audit"] },
+    { path: "/access", anyOf: ["Sys.Modify"] },
+    { path: "/access/groups", anyOf: ["User.Modify"] },
+    { path: aclPath, anyOf: ["Pool.Allocate"] },
+    { path: aclPath, anyOf: ["Pool.Audit"] },
+    { path: aclPath, anyOf: ["Permissions.Modify"] },
   ];
-  for (const grant of spec.grants.slice(1)) {
-    needs.push({ path: grant.path, privilege: "Permissions.Modify" });
+  for (const grant of spec.otherGrants) {
+    needs.push({ path: grant.path, anyOf: ["Permissions.Modify"] });
   }
   if (!state.users.some((u) => u.userid === spec.user)) {
-    needs.push({ path: "/access/realm/pve", privilege: "Realm.AllocateUser" });
+    needs.push({ path: "/access/realm/pve", anyOf: ["Realm.AllocateUser"] });
   }
-  for (const vmid of guestsToAdd(spec.members, state.guestPools)) {
+  for (const vmid of guestsToAdd(spec.members, state.poolByVmid)) {
     needs.push({
       path: `/vms/${vmid}`,
-      privilege: "Permissions.Modify|VM.Allocate",
+      anyOf: ["Permissions.Modify", "VM.Allocate"],
     });
   }
   return needs;
 }
 
-/** The needs the caller does not meet. Each path is read once. */
 async function missingCallerPrivileges(
   g: NodeGlobalArgs,
   auth: ProxmoxAuth,
@@ -1025,30 +981,26 @@ async function missingCallerPrivileges(
       names = await readPrivileges(g, auth, need.path);
       granted.set(need.path, names);
     }
-    if (!need.privilege.split("|").some((p) => names.includes(p))) {
+    if (!need.anyOf.some((p) => names.includes(p))) {
       missing.push(need);
     }
   }
   return missing;
 }
 
-/**
- * Compare the state with the wanted one. Pure: makes no calls. Returns every
- * blocker, the ordered steps (`present` or `planned`), the guests to add and
- * the guests in the pool that were not requested.
- */
 function planAccess(
   spec: AccessSpec,
   state: AccessState,
   callerMissing: PrivilegeNeed[],
 ): AccessPlan {
-  const { user, pool, members, grants } = spec;
+  const { user, pool, members } = spec;
+  const grants = [spec.poolGrant, ...spec.otherGrants];
   const tokenId = `${user}!${spec.tokenName}`;
   const blockers: string[] = [];
 
   for (const m of callerMissing) {
     blockers.push(
-      `caller lacks ${m.privilege.split("|").join(" or ")} on ${m.path}`,
+      `caller lacks ${m.anyOf.join(" or ")} on ${m.path}`,
     );
   }
 
@@ -1122,12 +1074,12 @@ function planAccess(
     }
   }
 
-  const toAdd = guestsToAdd(members, state.guestPools);
+  const toAdd = guestsToAdd(members, state.poolByVmid);
   for (const vmid of members) {
-    const current = state.guestPools.get(vmid);
+    const current = state.poolByVmid.get(vmid);
     if (current === undefined) {
       blockers.push(`guest ${vmid} does not exist on the cluster`);
-    } else if (current !== "" && current !== pool) {
+    } else if (current !== null && current !== pool) {
       blockers.push(
         `guest ${vmid} is in pool ${current}; guests are never moved between pools`,
       );
@@ -1135,7 +1087,7 @@ function planAccess(
   }
 
   for (const vmid of spec.templates) {
-    const current = state.guestPools.get(vmid);
+    const current = state.poolByVmid.get(vmid);
     if (current === undefined) {
       blockers.push(`template ${vmid} does not exist on the cluster`);
     } else if (!state.templates.has(vmid)) {
@@ -1152,25 +1104,39 @@ function planAccess(
       a.type === type && a.ugid === ugid && a.path === grant.path &&
       a.roleid === grant.role && a.propagate === 0
     );
-  const step = (
-    kind: AccessStep["kind"],
+  const record = (
     action: string,
     target: string,
     present: boolean,
-    grant?: AccessGrant,
-  ): AccessStep => ({
-    record: { action, target, state: present ? "present" : "planned" },
-    kind,
-    grant,
+  ): AccessAction => ({
+    action,
+    target,
+    state: present ? "present" : "planned",
   });
+  const step = (
+    kind: PlainStepKind,
+    action: string,
+    target: string,
+    present: boolean,
+  ): AccessStep => ({ record: record(action, target, present), kind });
+  const grantStep = (
+    kind: GrantStepKind,
+    action: string,
+    target: string,
+    present: boolean,
+    grant: AccessGrant,
+  ): AccessStep => ({ record: record(action, target, present), kind, grant });
 
   const roleStep = (grant: AccessGrant, info: RoleInfo | undefined) => {
-    if (!info) return step("role", grant.names.role, grant.role, false, grant);
-    // Only reached with updateRoles and no extra privileges (else a blocker above).
-    if (!isExactSet(info.privs, grant.privileges)) {
-      return step("roleUpdate", "updateRole", grant.role, false, grant);
+    if (!info) {
+      return grantStep("role", grant.names.role, grant.role, false, grant);
     }
-    return step("role", grant.names.role, grant.role, true, grant);
+    // Also reached by a blocked run (extra privileges, or missing ones without
+    // updateRoles): its record then shows a planned updateRole that never runs.
+    if (!isExactSet(info.privs, grant.privileges)) {
+      return grantStep("roleUpdate", "updateRole", grant.role, false, grant);
+    }
+    return grantStep("role", grant.names.role, grant.role, true, grant);
   };
   const steps: AccessStep[] = [
     ...roleGrants.map((grant, i) => roleStep(grant, roleInfos[i])),
@@ -1178,7 +1144,7 @@ function planAccess(
     step("pool", "createPool", pool, state.pools.includes(pool)),
     step("members", "addMembers", toAdd.join(","), toAdd.length === 0),
     ...grants.map((grant) =>
-      step(
+      grantStep(
         "userAcl",
         grant.names.userAcl,
         grant.path,
@@ -1188,7 +1154,7 @@ function planAccess(
     ),
     step("token", "createToken", tokenId, !!tokenInfo),
     ...grants.map((grant) =>
-      step(
+      grantStep(
         "tokenAcl",
         grant.names.tokenAcl,
         grant.path,
@@ -1198,7 +1164,7 @@ function planAccess(
     ),
   ];
 
-  const extraMembers = [...state.guestPools.entries()]
+  const extraMembers = [...state.poolByVmid.entries()]
     .filter(([vmid, p]) => p === pool && !members.includes(vmid))
     .map(([vmid]) => vmid)
     .sort((a, b) => a - b);
@@ -1206,13 +1172,11 @@ function planAccess(
   return { blockers, steps, toAdd, extraMembers };
 }
 
-/** True when `privs` is exactly `wanted`. */
 function isExactSet(privs: string[], wanted: string[]): boolean {
   return privs.length === wanted.length &&
     wanted.every((p) => privs.includes(p));
 }
 
-/** A path to verify and the exact privilege set the token must hold there. */
 interface VerifyTarget {
   path: string;
   wanted: string[];
@@ -1226,7 +1190,7 @@ function verifyTargets(
   vmids: number[],
   others: AccessGrant[],
 ): VerifyTarget[] {
-  const pool = poolGrant(spec);
+  const pool = spec.poolGrant;
   return [
     ...[pool.path, ...vmids.map((vmid) => `/vms/${vmid}`)].map((path) => ({
       path,
@@ -1236,7 +1200,6 @@ function verifyTargets(
   ];
 }
 
-/** The token's effective privileges on each target, and whether each set is exact. */
 async function verifyAccess(
   g: NodeGlobalArgs,
   auth: ProxmoxAuth,
@@ -1256,7 +1219,6 @@ async function verifyAccess(
   return verified;
 }
 
-/** The blocker or error text for a verified path that is not exact. */
 function notExactText(
   tokenId: string,
   v: VerifiedPath & { wanted: string[] },
@@ -1266,7 +1228,6 @@ function notExactText(
   } on ${v.path} (has ${v.privileges.join(", ") || "none"})`;
 }
 
-/** The fields every ensure-access record has. */
 interface AccessRecordBase {
   dryRun: boolean;
   status: AccessStatus;
@@ -1276,7 +1237,7 @@ interface AccessRecordBase {
   aclPath: string;
   members: number[];
   extraMembers: number[];
-  callerMissing: PrivilegeNeed[];
+  callerMissing: Array<{ path: string; privilege: string }>;
   actions: AccessAction[];
   blockers: string[];
   verified: VerifiedPath[];
@@ -1284,22 +1245,20 @@ interface AccessRecordBase {
   checkedAt: string;
 }
 
-/** Where one ensure-access method writes its record and its token secret. */
 interface AccessOutput {
   recordSpec: string;
   recordName: string;
   tokenSpec: string;
   tokenName: string;
-  /** Log label, e.g. "Snapshot access". */
   label: string;
-  /** The full record from the common fields. */
   record: (base: AccessRecordBase) => Record<string, unknown>;
 }
 
 /**
  * Run one ensure-access method: read, plan, block on any problem, then (live) create what is
  * missing in order and verify the token's exact privileges on every path. Dry runs write nothing
- * to Proxmox. Never changes or removes an existing object.
+ * to Proxmox. It changes an existing object only with `updateRoles` (it adds the missing
+ * privileges to a role), and never removes one.
  */
 async function ensureAccess(
   spec: AccessSpec,
@@ -1311,7 +1270,7 @@ async function ensureAccess(
   const log = createMethodLogger(context);
   const api = `${g.apiUrl}/api2/json`;
   const tokenId = `${spec.user}!${spec.tokenName}`;
-  const pool = poolGrant(spec);
+  const pool = spec.poolGrant;
   const aclPath = pool.path;
   log.info(
     "Checking {label} for {tokenId} on {aclPath} ({mode})",
@@ -1349,7 +1308,10 @@ async function ensureAccess(
         aclPath,
         members: spec.members,
         extraMembers: plan.extraMembers,
-        callerMissing,
+        callerMissing: callerMissing.map((m) => ({
+          path: m.path,
+          privilege: m.anyOf.join("|"),
+        })),
         actions,
         blockers,
         verified: verified.map(({ path, privileges, ok }) => ({
@@ -1372,7 +1334,7 @@ async function ensureAccess(
   // A grant whose role gets missing privileges added (updateRoles) cannot be
   // checked until the live run has updated the role.
   const roleUpdatePlanned = (grant: AccessGrant) =>
-    steps.some((s) => s.kind === "roleUpdate" && s.grant?.role === grant.role);
+    steps.some((s) => s.kind === "roleUpdate" && s.grant.role === grant.role);
   const tokenAclPresent = (grant: AccessGrant) =>
     !roleUpdatePlanned(grant) &&
     steps.some((s) =>
@@ -1394,9 +1356,9 @@ async function ensureAccess(
         verifyTargets(
           spec,
           spec.members.filter((vmid) =>
-            state.guestPools.get(vmid) === spec.pool
+            state.poolByVmid.get(vmid) === spec.pool
           ),
-          spec.grants.slice(1).filter(tokenAclPresent),
+          spec.otherGrants.filter(tokenAclPresent),
         ),
       );
       for (const v of verified) {
@@ -1498,10 +1460,10 @@ async function ensureAccess(
           auth,
           "POST",
           `${api}/access/roles`,
-          `Creating role ${s.grant!.role}`,
+          `Creating role ${s.grant.role}`,
           formBody({
-            roleid: s.grant!.role,
-            privs: s.grant!.privileges.join(","),
+            roleid: s.grant.role,
+            privs: s.grant.privileges.join(","),
           }),
         );
         return;
@@ -1511,9 +1473,9 @@ async function ensureAccess(
           g,
           auth,
           "PUT",
-          `${api}/access/roles/${encodeURIComponent(s.grant!.role)}`,
-          `Adding the missing privileges to role ${s.grant!.role}`,
-          formBody({ privs: s.grant!.privileges.join(",") }),
+          `${api}/access/roles/${encodeURIComponent(s.grant.role)}`,
+          `Adding the missing privileges to role ${s.grant.role}`,
+          formBody({ privs: s.grant.privileges.join(",") }),
         );
         return;
       case "user":
@@ -1547,13 +1509,13 @@ async function ensureAccess(
         );
         return;
       case "userAcl":
-        await grant(s.grant!.path, s.grant!.role, { users: spec.user });
+        await grant(s.grant.path, s.grant.role, { users: spec.user });
         return;
       case "token":
         await createToken();
         return;
       case "tokenAcl":
-        await grant(s.grant!.path, s.grant!.role, { tokens: tokenId });
+        await grant(s.grant.path, s.grant.role, { tokens: tokenId });
         return;
     }
   };
@@ -1574,7 +1536,7 @@ async function ensureAccess(
       g,
       auth,
       tokenId,
-      verifyTargets(spec, spec.members, spec.grants.slice(1)),
+      verifyTargets(spec, spec.members, spec.otherGrants),
     );
     const bad = verified.filter((v) => !v.ok);
     if (bad.length > 0) {
@@ -1602,7 +1564,6 @@ async function ensureAccess(
   return { dataHandles: [handle, ...handles] };
 }
 
-/** A form-encoded request body. */
 function formBody(fields: Record<string, string>): string {
   return new URLSearchParams(fields).toString();
 }
@@ -1622,7 +1583,6 @@ function pickQemuIpv4(result: unknown): string | null {
   return null;
 }
 
-/** A running guest's IPv4 (guest agent for qemu, interfaces for lxc), or null. */
 async function guestIp(
   g: NodeGlobalArgs,
   auth: Awaited<ReturnType<typeof resolveAuth>>,
@@ -1653,7 +1613,6 @@ async function guestIp(
 
 type GuestType = "qemu" | "lxc";
 
-/** What a guest of each kind is called in messages. */
 const GUEST_WORD: Record<GuestType, string> = { qemu: "VM", lxc: "CT" };
 
 /** A node name as /cluster/resources gives it: safe in an API path. */
@@ -1740,8 +1699,6 @@ const ClusterHealthSchema = z.object({
 
 type ClusterHealth = Omit<z.infer<typeof ClusterHealthSchema>, "checkedAt">;
 
-/** A 0/1 flag of /cluster/status as a boolean; any other value throws. `undefined` is
- *  allowed only when `optional`, and is false. */
 function flag01(
   o: Record<string, unknown>,
   key: string,
@@ -1842,7 +1799,6 @@ export function parseClusterStatus(data: unknown, node: string): ClusterHealth {
   };
 }
 
-/** Run a snapshot task (POST or DELETE) on `node` and wait for it; returns the exit status. */
 async function runSnapshotTask(
   g: NodeGlobalArgs,
   auth: Awaited<ReturnType<typeof resolveAuth>>,
@@ -1872,7 +1828,6 @@ async function runSnapshotTask(
   return result.exitstatus ?? "unknown";
 }
 
-/** The `snapshot` resource for one VM or CT action. */
 function snapshotRecord(
   type: GuestType,
   vmid: number,
@@ -2472,7 +2427,9 @@ export const model = {
             record: (base) => ({
               ...base,
               templates: spec.templates,
-              grants: spec.grants.map(({ path, role, privileges }) => ({
+              grants: [spec.poolGrant, ...spec.otherGrants].map((
+                { path, role, privileges },
+              ) => ({
                 path,
                 role,
                 privileges: [...privileges],

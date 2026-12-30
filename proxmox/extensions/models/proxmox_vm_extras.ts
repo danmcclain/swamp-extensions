@@ -18,6 +18,7 @@ import {
   hasUnresolvedAuth,
   type ProxmoxAuth,
   resolveAuth,
+  stringArg,
   type TlsOptions,
   tlsOptions,
   waitForTask,
@@ -187,14 +188,6 @@ type ApiGet =
 
 const SKIP_LIVE_HINT = "Fix the cause, or skip with --skip-check-label live.";
 
-/** A string method arg, or undefined when absent or an unresolved expression. */
-function stringArg(ctx: VmCheckContext, name: string): string | undefined {
-  const v = ctx.unresolvedMethodArgs?.[name];
-  return typeof v === "string" && v.length > 0 && !v.includes("${{")
-    ? v
-    : undefined;
-}
-
 /** GET a Proxmox API path for a check. Never throws; failures come back as `ok: false`. */
 async function checkApiGet(
   ctx: VmCheckContext,
@@ -233,7 +226,6 @@ async function checkApiGet(
 type GuestKind = "qemu" | "lxc";
 type Guest = { vmid: number; name?: string; status?: string };
 
-/** The guest-taking methods: what kind of guest, and which arg holds its name. */
 const GUEST_METHODS: Record<string, { kind: GuestKind; nameArg: string }> = {
   configureCloudInit: { kind: "qemu", nameArg: "vmName" },
   snapshot: { kind: "qemu", nameArg: "vmName" },
@@ -249,7 +241,6 @@ type FindGuest =
   | { ok: true; guest: Guest }
   | { ok: false; errors: string[] };
 
-/** Find a VM or LXC by name on a node through the API. */
 async function findGuest(
   ctx: VmCheckContext,
   kind: GuestKind,
@@ -284,7 +275,6 @@ type SnapshotNames =
   | { ok: true; names: string[] }
   | { ok: false; errors: string[] };
 
-/** Snapshot names of a VM, found by name on the model's node. */
 async function vmSnapshotNames(
   ctx: VmCheckContext,
   vmName: string,
@@ -582,10 +572,12 @@ export const vmExtraChecks = skipLiveWhenAuthUnresolved({
   ...preflightChecks,
 });
 
-/**
- * VM and LXC lifecycle methods — provisioning, snapshots, disk/node migration,
- * and container control, used by the `@dmc/proxmox/vm` model.
- */
+/** The cloud-init sshkeys field. Proxmox wants the keys URL-encoded inside the
+ *  form field, so the form body encodes them twice. */
+function sshKeysField(keys: string): string {
+  return encodeURIComponent(keys);
+}
+
 /** The parts of swamp's method context the extra methods use. */
 export interface VmExtraContext {
   globalArgs: VmCheckContext["globalArgs"];
@@ -781,8 +773,7 @@ export const vmExtraExecute = {
         ipconfig0: ipConfig,
       });
       if (ciUser) ciParams.set("ciuser", ciUser);
-      // Proxmox requires sshkeys to be URL-encoded inside the form field (double-encode).
-      if (sshKeys) ciParams.set("sshkeys", encodeURIComponent(sshKeys));
+      if (sshKeys) ciParams.set("sshkeys", sshKeysField(sshKeys));
 
       const ciResp = await fetchWithCurl(
         `${apiUrl}/api2/json/nodes/${node}/qemu/${vmid}/config`,
@@ -867,7 +858,7 @@ export const vmExtraExecute = {
 
     const ciParams = new URLSearchParams();
     if (ciUser) ciParams.set("ciuser", ciUser);
-    if (sshKeys) ciParams.set("sshkeys", encodeURIComponent(sshKeys));
+    if (sshKeys) ciParams.set("sshkeys", sshKeysField(sshKeys));
     if (ipConfig) ciParams.set("ipconfig0", ipConfig);
     if ([...ciParams].length === 0) {
       throw new Error("No cloud-init params provided");

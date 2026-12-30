@@ -30,6 +30,7 @@
  * @module
  */
 import { z } from "npm:zod@4";
+import { stringArg } from "./lib/proxmox.ts";
 
 /** Minimal LogTape-style logger supplied by swamp as `context.logger`. */
 type Logger = {
@@ -134,13 +135,10 @@ type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
  *  set with reach pct, `ctHost` with reach ssh. */
 type ManageArgs = GlobalArgs & { ctid: number; service: string };
 
-/** True when the container is reached over ssh (reach ssh) rather than pct. */
 function viaSsh(ga: GlobalArgs): boolean {
   return ga.reach === "ssh";
 }
 
-/** The global args a managed container needs for its reach: node (pct) or ctHost (ssh),
- *  plus ctid and service. */
 function missingManageArgs(ga: GlobalArgs): string[] {
   const missing: string[] = [];
   if (viaSsh(ga)) {
@@ -151,16 +149,10 @@ function missingManageArgs(ga: GlobalArgs): string[] {
   return missing;
 }
 
-/** Where the container is reached, for records and logs: the node (pct) or ctHost (ssh). */
 function placeOf(ga: ManageArgs): string {
   return (viaSsh(ga) ? ga.ctHost : ga.node) ?? "";
 }
 
-/**
- * Assert the container-management global args (node or ctHost, ctid, service) are
- * set, and narrow the type. discoverApp/previewInstall don't call this — they only
- * read the community-scripts sources and need just `app`.
- */
 function requireManage(ga: GlobalArgs): ManageArgs {
   const missing = missingManageArgs(ga);
   if (missing.length > 0) {
@@ -202,10 +194,12 @@ const UpdateResultSchema = z.object({
   node: z.string(),
   ctid: z.number(),
   outcome: z.enum(["updated", "no-change", "rolled-back", "skipped", "failed"]),
-  /** Snapshot name, or null when none is kept or none was taken. */
-  snapshot: z.string().nullable(),
-  /** False when the caller passed `snapshot: false` (the caller owns the snapshot). */
-  snapshotTaken: z.boolean().default(true),
+  snapshot: z.string().nullable().describe(
+    "Snapshot name, or null when none is kept or none was taken",
+  ),
+  snapshotTaken: z.boolean().default(true).describe(
+    "False when the caller passed snapshot: false (the caller owns the snapshot), or when the run was skipped as unhealthy before a snapshot",
+  ),
   healthyBefore: z.boolean(),
   healthyAfter: z.boolean(),
   beforeVersion: z.string().nullable(),
@@ -283,22 +277,12 @@ const PreviewSchema = z.object({
   checkedAt: z.iso.datetime(),
 });
 
-/** Result of a single remote command run on the PVE node. */
 interface NodeResult {
   rc: number;
   out: string;
   stderr: string;
 }
 
-/**
- * Run a shell command on the PVE node through the `@swamp/ssh` fleet model.
- *
- * The remote command is wrapped so it always exits 0 and self-reports its real
- * return code on the last line (`__SWAMP_RC__=<n>`). This is required because
- * `@swamp/ssh` treats a non-zero remote exit as a method failure and throws,
- * which would make it impossible to read the output of probes that legitimately
- * return non-zero (e.g. `systemctl is-active` on a stopped unit).
- */
 async function nodeExec(
   ga: ManageArgs,
   repoDir: string,
@@ -343,7 +327,13 @@ async function ctExec(
   );
 }
 
-/** Run a shell command on one host of the sshModel (the node, or the container itself). */
+/**
+ * The remote command is wrapped so it always exits 0 and self-reports its real
+ * return code on the last line (`__SWAMP_RC__=<n>`). This is required because
+ * `@swamp/ssh` treats a non-zero remote exit as a method failure and throws,
+ * which would make it impossible to read the output of probes that legitimately
+ * return non-zero (e.g. `systemctl is-active` on a stopped unit).
+ */
 async function sshExec(
   ga: GlobalArgs,
   what: "node" | "container",
@@ -353,7 +343,6 @@ async function sshExec(
   timeoutSec: number,
 ): Promise<NodeResult> {
   const wrapped = `{ ${command}; } 2>&1; printf '\\n${RC_SENTINEL}=%s\\n' "$?"`;
-  // @ts-ignore - Deno API
   const proc = new Deno.Command(SWAMP_BIN, {
     args: [
       "model",
@@ -425,7 +414,6 @@ async function isRunning(ga: ManageArgs, repoDir: string): Promise<boolean> {
   return /status:\s*running/i.test(r.out);
 }
 
-/** The result of one run of another swamp model through the CLI. */
 type ModelRun =
   | { ok: true; attributes: Record<string, unknown> | null }
   | { ok: false; error: string };
@@ -457,7 +445,6 @@ async function nodeModelRun(
     );
   }
   try {
-    // @ts-ignore - Deno API
     const proc = new Deno.Command(SWAMP_BIN, {
       args,
       stdout: "piped",
@@ -489,12 +476,6 @@ async function nodeModelRun(
   }
 }
 
-/**
- * True when the service is active inside the container. Uses
- * `serviceActiveCommand` (exit 0 == active) when set — for non-systemd
- * containers such as Alpine/OpenRC (`rc-service <svc> status`) — otherwise
- * defaults to `systemctl is-active <service>`.
- */
 async function isServiceActive(
   ga: ManageArgs,
   repoDir: string,
@@ -517,7 +498,6 @@ async function isServiceActive(
   return r.rc === 0 && r.out.split("\n").pop()?.trim() === "active";
 }
 
-/** Capture the app version string via the configured versionCommand, or null. */
 async function readVersion(
   ga: ManageArgs,
   repoDir: string,
@@ -547,7 +527,7 @@ async function readVersion(
   }
 }
 
-/** Probe the optional health URL from the swamp host. Returns null when unset. */
+/** HTTP status of the health URL; null when unset, 0 when the probe fails. */
 async function probeHttp(ga: GlobalArgs): Promise<number | null> {
   if (!ga.healthUrl) return null;
   try {
@@ -615,7 +595,6 @@ export function releaseVersion(body: unknown, regex: string): string | null {
   return versions[versions.length - 1];
 }
 
-/** Fetch the latest upstream version from the configured release API. */
 async function fetchLatestVersion(ga: GlobalArgs): Promise<string | null> {
   if (!ga.releaseApiUrl) return null;
   try {
@@ -692,12 +671,12 @@ async function computeUpdate(
   let updateAvailable: boolean | null = null;
   if (ga.osManaged) {
     latestVersion = await packageManagerVersion(ga, repoDir);
-    upstreamVersion = upstream; // informational drift
+    upstreamVersion = upstream;
     if (installedVersion && latestVersion) {
       updateAvailable = cmpSemver(latestVersion, installedVersion) > 0;
     }
   } else {
-    latestVersion = upstream; // the upstream release IS what gets installed
+    latestVersion = upstream;
     upstreamVersion = null;
     if (installedVersion && latestVersion) {
       updateAvailable = cmpSemver(latestVersion, installedVersion) > 0;
@@ -712,7 +691,6 @@ async function computeUpdate(
   };
 }
 
-/** Best-effort fetch of a text resource (script, build.func). Null on any error. */
 async function fetchText(url: string): Promise<string | null> {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
@@ -726,13 +704,6 @@ async function fetchText(url: string): Promise<string | null> {
   }
 }
 
-/**
- * Discover, by reading the community-scripts sources, (a) the app's own default
- * `var_*` settings from its ct script header and (b) the universe of `var_*`
- * names that build.func recognizes. Used to validate freeform installVars and to
- * surface what is configurable without hand-maintaining a list.
- */
-/** Parse an app's ct script header for its default `var_*` settings. */
 function parseAppDefaults(script: string): Record<string, string> {
   const appDefaults: Record<string, string> = {};
   // App scripts declare defaults like: var_cpu="${var_cpu:-2}"
@@ -754,7 +725,6 @@ function parseAppDefaults(script: string): Record<string, string> {
   return appDefaults;
 }
 
-/** Per-var documentation parsed from build.func's default.vars template. */
 interface VarDoc {
   description: string | null;
   group: string | null;
@@ -779,7 +749,6 @@ function parseVarDocs(buildFunc: string): Record<string, VarDoc> {
   for (const raw of block.split("\n")) {
     const line = raw.trim();
     if (line.length === 0) continue;
-    // Section header: a comment with no '=' and no var_ reference.
     const header = line.match(/^#\s*([A-Za-z][A-Za-z0-9 /()+.,'-]*)$/);
     if (header && !line.includes("var_") && !line.includes("=")) {
       group = header[1].trim();
@@ -799,6 +768,12 @@ function parseVarDocs(buildFunc: string): Record<string, VarDoc> {
   return out;
 }
 
+/**
+ * Discover, by reading the community-scripts sources, (a) the app's own default
+ * `var_*` settings from its ct script header and (b) the universe of `var_*`
+ * names that build.func recognizes. Used to validate freeform installVars and to
+ * surface what is configurable without hand-maintaining a list.
+ */
 async function discoverVars(
   baseUrl: string,
   app: string,
@@ -820,7 +795,6 @@ async function discoverVars(
   return { appDefaults, recognizedVars: [...recognized].sort(), varDocs };
 }
 
-/** Distinct, order-preserving list. */
 function uniq(items: string[]): string[] {
   return [...new Set(items.filter((s) => s.length > 0))];
 }
@@ -869,7 +843,6 @@ async function summarizeInstall(
   if (inst) {
     // The scripts narrate their own steps.
     for (const m of inst.matchAll(/msg_info\s+"([^"]+)"/g)) steps.push(m[1]);
-    // Package installs (apt/apt-get/dnf ... install -y <pkgs>).
     for (
       const m of inst.matchAll(
         /(?:apt(?:-get)?|dnf|yum|apk)\s+(?:-[^\s]+\s+)*(?:install|add)\s+(?:-[^\s]+\s+)*([^\n&|;]+)/g,
@@ -892,7 +865,6 @@ async function summarizeInstall(
     ) {
       downloads.push(`${m[2]} (${m[1] === "gh" ? "github" : "codeberg"})`);
     }
-    // Services enabled/started.
     for (
       const m of inst.matchAll(
         /systemctl\s+(?:-[^\s]+\s+)*(?:enable|start|restart)\s+(?:-[^\s]+\s+)*([a-zA-Z0-9@._-]+)/g,
@@ -959,7 +931,6 @@ async function summarizeInstall(
   };
 }
 
-/** Composite health: running + service active + (if configured) HTTP status matches. */
 async function checkHealth(
   ga: ManageArgs,
   repoDir: string,
@@ -983,7 +954,6 @@ async function checkHealth(
   };
 }
 
-/** Wait until healthy or the timeout elapses. */
 async function waitForHealth(
   ga: ManageArgs,
   repoDir: string,
@@ -1010,7 +980,6 @@ async function waitForHealth(
   return last;
 }
 
-/** Parse `pct listsnapshot` output into snapshot entries (skips "current"). */
 function parseSnapshots(out: string): Array<z.infer<typeof SnapshotSchema>> {
   const snaps: Array<z.infer<typeof SnapshotSchema>> = [];
   for (const line of out.split("\n")) {
@@ -1023,23 +992,17 @@ function parseSnapshots(out: string): Array<z.infer<typeof SnapshotSchema>> {
   return snaps;
 }
 
-/** How this container's snapshots are taken: through `nodeModel` (the Proxmox API), else
- *  pct on the node (reach pct only). Null with reach ssh and no nodeModel: no snapshots. */
 function snapshotsVia(ga: GlobalArgs): "api" | "pct" | null {
   if (ga.nodeModel) return "api";
   return viaSsh(ga) ? null : "pct";
 }
 
-/** Why a snapshot step cannot run here, or null when it can. */
 function snapshotRefusal(ga: GlobalArgs): string | null {
   return snapshotsVia(ga) === null
     ? "reach ssh takes snapshots only through nodeModel (a @dmc/proxmox/node model with a snapshot token); set nodeModel, or pass snapshot=false when the caller owns the snapshot"
     : null;
 }
 
-/** List container snapshots: `listCtSnapshots` on the nodeModel, or `pct listsnapshot`.
- *  The API list throws when the node model fails. With no way to snapshot, the list is
- *  empty. */
 async function listSnapshots(
   ga: ManageArgs,
   repoDir: string,
@@ -1066,8 +1029,6 @@ async function listSnapshots(
   return parseSnapshots(r.out);
 }
 
-/** Take a snapshot: `snapshotCt` on the nodeModel, or `pct snapshot`. Returns rc 0 on
- *  success, with the failure text in `out` otherwise. */
 async function takeSnapshot(
   ga: ManageArgs,
   repoDir: string,
@@ -1094,7 +1055,6 @@ async function takeSnapshot(
   );
 }
 
-/** Delete a snapshot: `deleteCtSnapshot` on the nodeModel, or `pct delsnapshot`. */
 async function deleteSnapshot(
   ga: ManageArgs,
   repoDir: string,
@@ -1175,7 +1135,6 @@ async function rollbackTo(
   }
 }
 
-/** Single-quote a string for safe use inside a POSIX shell command. */
 function shSingleQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
@@ -1303,12 +1262,11 @@ export function execFormatRefusal(bin: string, out: string): string | null {
   return `${bin} has no #! line and is not an ELF binary, so sudo cannot run it through env (busybox env on Alpine gives "Exec format error"); make "#!/bin/sh" its first line on ctHost`;
 }
 
-/** The most URLs the pre-update check fetches from one update script. */
 const UPDATE_URL_MAX = 8;
-/** The largest update script the pre-update check reads. */
 const UPDATE_SCRIPT_MAX_BYTES = 65536;
-/** A URL the pre-update check may fetch: http(s), and no character a shell or curl treats
- *  in a special way. */
+/** A URL the pre-update check may fetch: http(s), and URL characters only (no quote, space
+ *  or `$`). It still holds `&`, `;` and `#`: it is safe only because urlFetchShell
+ *  single-quotes it. */
 const LITERAL_URL = /^https?:\/\/[A-Za-z0-9._~:/?#@!&+,;=%-]+$/;
 
 /**
@@ -1334,7 +1292,6 @@ export function updateScriptProbeShell(bin: string): string {
   ].join("\n");
 }
 
-/** The URLs an update script fetches, or why the check refuses. */
 export type UpdateScriptUrls =
   | { ok: true; urls: string[]; skipped: string[] }
   | { ok: false; refusal: string };
@@ -1504,7 +1461,6 @@ export function updateNotRun(out: string): string | null {
   return null;
 }
 
-/** Timestamp-based snapshot name, e.g. preupdate-20260913T120500Z. */
 function snapshotName(): string {
   const iso = new Date().toISOString().replace(/[-:]/g, "").replace(
     /\.\d+Z$/,
@@ -1540,12 +1496,10 @@ interface CheckResult {
   errors?: string[];
 }
 
-/** Seconds allowed for one check probe on the node. */
 const CHECK_PROBE_TIMEOUT_SEC = 30;
 
 const SKIP_LIVE_HINT = "Fix the cause, or skip with --skip-check-label live.";
 
-/** Names of the global args a live check needs but the definition lacks. */
 function missingNodeArgs(ga: GlobalArgs): string[] {
   const missing: string[] = [];
   if (!ga.node) missing.push("node");
@@ -1558,15 +1512,16 @@ type NodeProbe =
   | { ok: false; errors: string[] };
 
 /**
- * Run one read-only command on the node for a check. Never throws: a missing
- * global arg or a failed ssh transport comes back as `ok: false` with an error
- * that says what failed and how to skip the check.
+ * Run one read-only command for a check. Never throws: a missing global arg or
+ * a failed ssh transport comes back as `ok: false` with an error that says what
+ * failed and how to skip the check.
  */
-async function probeNode(
+async function probe(
   ctx: CheckContext,
+  missing: string[],
+  exec: typeof nodeExec,
   command: string,
 ): Promise<NodeProbe> {
-  const missing = missingNodeArgs(ctx.globalArgs);
   if (missing.length > 0) {
     return {
       ok: false,
@@ -1578,7 +1533,7 @@ async function probeNode(
     };
   }
   try {
-    const res = await nodeExec(
+    const res = await exec(
       ctx.globalArgs as ManageArgs,
       ctx.repoDir,
       command,
@@ -1593,42 +1548,19 @@ async function probeNode(
   }
 }
 
-/** Run one read-only command in the container over ssh (reach ssh) for a check. Never
- *  throws, like probeNode. */
-async function probeCt(
-  ctx: CheckContext,
-  command: string,
-): Promise<NodeProbe> {
+/** Run one read-only command on the node for a check. */
+function probeNode(ctx: CheckContext, command: string): Promise<NodeProbe> {
+  return probe(ctx, missingNodeArgs(ctx.globalArgs), nodeExec, command);
+}
+
+/** Run one read-only command in the container (reach ssh) for a check. */
+function probeCt(ctx: CheckContext, command: string): Promise<NodeProbe> {
   const missing = missingManageArgs(ctx.globalArgs).filter((a) =>
     a !== "service"
   );
-  if (missing.length > 0) {
-    return {
-      ok: false,
-      errors: [
-        `Global arg(s) not set: ${
-          missing.join(", ")
-        }. Set them in the model definition (see check manage-args-present).`,
-      ],
-    };
-  }
-  try {
-    const res = await ctExec(
-      ctx.globalArgs as ManageArgs,
-      ctx.repoDir,
-      command,
-      CHECK_PROBE_TIMEOUT_SEC,
-    );
-    return { ok: true, res };
-  } catch (err) {
-    return {
-      ok: false,
-      errors: [`${(err as Error).message} ${SKIP_LIVE_HINT}`],
-    };
-  }
+  return probe(ctx, missing, ctExec, command);
 }
 
-/** The CT's snapshot names for a check, through the nodeModel or pct on the node. */
 async function probeSnapshotNames(
   ctx: CheckContext,
 ): Promise<{ ok: true; names: string[] } | { ok: false; errors: string[] }> {
@@ -1669,17 +1601,6 @@ async function probeSnapshotNames(
     };
   }
   return { ok: true, names: parseSnapshots(probe.res.out).map((s) => s.name) };
-}
-
-/** A string method arg, or undefined when absent or still an unresolved expression. */
-function stringArg(
-  ctx: CheckContext,
-  name: string,
-): string | undefined {
-  const v = ctx.unresolvedMethodArgs?.[name];
-  return typeof v === "string" && v.length > 0 && !v.includes("${{")
-    ? v
-    : undefined;
 }
 
 /**
@@ -2155,7 +2076,6 @@ export const model = {
           { app: ga.app, ctid: ga.ctid, node: ga.node },
         );
 
-        // 1. Refuse to touch an existing container.
         const pre = await nodeExec(ga, repoDir, `pct status ${ga.ctid}`, 30);
         if (pre.rc === 0 && !args.force) {
           throw new Error(
@@ -2163,11 +2083,9 @@ export const model = {
           );
         }
 
-        // 2. Summarize what the install will do (recorded for review).
         const preview = await summarizeInstall(ga.ctScriptBaseUrl, ga.app);
         log(`Pre-install summary: ${preview.summary}`);
 
-        // 3. Validate installVars keys, discovering the recognized set from build.func.
         const { recognizedVars } = await discoverVars(
           ga.ctScriptBaseUrl,
           ga.app,
@@ -2187,7 +2105,6 @@ export const model = {
           }
         }
 
-        // 3. Build the headless install command.
         const env = [
           "PHS_SILENT=1",
           "mode=default",
@@ -2206,7 +2123,6 @@ export const model = {
         const res = await nodeExec(ga, repoDir, cmd, ga.installTimeoutSec);
         log(`install command exited rc=${res.rc}`);
 
-        // 4. Verify the container exists and comes up healthy.
         const created =
           (await nodeExec(ga, repoDir, `pct status ${ga.ctid}`, 30)).rc === 0;
         const health = created ? await waitForHealth(ga, repoDir, log) : {
@@ -2379,7 +2295,6 @@ export const model = {
         const writeResult = (data: z.infer<typeof UpdateResultSchema>) =>
           context.writeResource("update", "update", data);
 
-        // 1. Baseline health.
         log(
           `Checking baseline health of ${ga.appName} (ctid ${ga.ctid} on ${
             placeOf(ga)
@@ -2472,8 +2387,6 @@ export const model = {
           }
         }
 
-        // 2. Snapshot — skipped when the caller passes `snapshot: false` (it
-        //    holds its own snapshot and owns the rollback).
         let snap: string | null = null;
         if (wantSnapshot) {
           const name = snapshotName();
@@ -2504,10 +2417,10 @@ export const model = {
           );
         }
 
-        // 3–4. Run the update and validate health. Anything that throws in this
-        //       region (transport failure, update timeout, probe error) must
-        //       still funnel into the rollback path below — the snapshot exists,
-        //       so we are obligated to restore it.
+        // Run the update and validate health. Anything that throws in this
+        // region (transport failure, update timeout, probe error) must still
+        // funnel into the rollback path below — the snapshot exists, so we are
+        // obligated to restore it.
         let updateOutput = "";
         let updateRc = -1;
         let after: HealthResult = {
@@ -2586,7 +2499,6 @@ export const model = {
         const versionChanged = !!beforeVersion && !!afterVersion &&
           beforeVersion !== afterVersion;
 
-        // 5a. Healthy and the update reported success → keep. Optionally prune.
         if (!updateError && after.healthy && updateRc === 0) {
           if (snap !== null && !args.keepSnapshot) {
             log(`Deleting snapshot ${snap}`);
@@ -2624,8 +2536,6 @@ export const model = {
           return { dataHandles: [handle] };
         }
 
-        // 5b-0. No snapshot (snapshot=false): nothing to roll back to. Record
-        //       and surface the failure; the caller owns snapshot and rollback.
         if (snap === null) {
           log(
             `Update did not leave ${ga.appName} healthy — no snapshot was taken (snapshot=false); the caller owns the snapshot and rollback`,
@@ -2662,7 +2572,6 @@ export const model = {
           );
         }
 
-        // 5b. Anything else (unhealthy, non-zero update, or thrown error) → roll back.
         log(
           `Update did not leave ${ga.appName} healthy — rolling back to ${snap}`,
         );

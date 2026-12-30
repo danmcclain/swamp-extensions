@@ -9,10 +9,8 @@ import {
   assertRejects,
   assertStringIncludes,
 } from "jsr:@std/assert@1";
-import {
-  createModelTestContext,
-  withMockedCommand,
-} from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { withMockedCommand } from "jsr:@systeminit/swamp-testing@0.20260604.20";
+import { typedTestContext } from "./test_context.ts";
 import {
   fetchWithCurl,
   pinnedCaCert,
@@ -22,16 +20,9 @@ import {
 } from "./proxmox.ts";
 import { model as storageModel } from "../proxmox_storage.ts";
 
-/** createModelTestContext, with its context typed as the model's methods take it. */
-function testContext(options: Parameters<typeof createModelTestContext>[0]) {
-  const r = createModelTestContext(options);
-  return {
-    ...r,
-    context: r.context as unknown as Parameters<
-      typeof storageModel.methods.downloadImage.execute
-    >[1],
-  };
-}
+const testContext = typedTestContext<
+  Parameters<typeof storageModel.methods.downloadImage.execute>[1]
+>();
 
 const TOKEN_ID = "swamp@pve!automation";
 const TOKEN_SECRET = "11111111-2222-3333-4444-555555555555";
@@ -65,8 +56,6 @@ async function exists(path: string): Promise<boolean> {
     return false;
   }
 }
-
-// --- pinnedCaCert / tlsOptions ----------------------------------------------
 
 Deno.test("pinnedCaCert: no caCert means no pin", () => {
   assertEquals(pinnedCaCert(undefined), null);
@@ -128,8 +117,6 @@ Deno.test("ProxmoxConnectionArgs accepts an optional caCert", () => {
     CA_PEM,
   );
 });
-
-// --- fetchWithCurl arguments (mocked curl) -----------------------------------
 
 Deno.test("fetchWithCurl: the body goes in a 0600 file, never on the command line", async () => {
   const body = "ciuser=rocky&cipassword=s3cret-pass";
@@ -328,8 +315,6 @@ Deno.test("storage downloadImage pins every call, task polls included", async ()
   assertEquals(cas, [CA_PEM, CA_PEM, CA_PEM, CA_PEM]);
 });
 
-// --- real curl against a local HTTPS server ----------------------------------
-
 async function run(cmd: string, args: string[], cwd: string) {
   const out = await new Deno.Command(cmd, { args, cwd, stderr: "piped" })
     .output();
@@ -349,7 +334,6 @@ async function haveOpenssl(): Promise<boolean> {
   }
 }
 
-/** A CA, a server certificate for DNS:localhost signed by it, and a second CA. */
 async function makePki(dir: string) {
   await Deno.writeTextFile(
     `${dir}/srv.ext`,

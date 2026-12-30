@@ -97,13 +97,10 @@ function sshOut(out: string, rc = 0): { stdout: string; code: number } {
   };
 }
 
-/** Extract the `command=` value from a mocked `swamp ... exec` argv. */
 function remoteCommand(args: string[]): string {
   const entry = args.find((a) => a.startsWith("command="));
   return entry ? entry.slice("command=".length) : args.join(" ");
 }
-
-// ---- Pure helpers -----------------------------------------------------------
 
 Deno.test("extractSemver pulls the first X.Y.Z from noisy version output", () => {
   assertEquals(
@@ -123,7 +120,7 @@ Deno.test("extractSemver pulls the first X.Y.Z from noisy version output", () =>
 
 Deno.test("cmpSemver orders versions numerically, not lexically", () => {
   assertEquals(cmpSemver("16.0.4", "15.0.0") > 0, true);
-  assertEquals(cmpSemver("26.2.4", "26.10.0") < 0, true); // 2 < 10 numerically
+  assertEquals(cmpSemver("26.2.4", "26.10.0") < 0, true);
   assertEquals(cmpSemver("1.0.0", "1.0.0"), 0);
   assertEquals(cmpSemver("2.0", "2.0.1") < 0, true);
 });
@@ -141,7 +138,6 @@ const SEMVER = "(\\d+\\.\\d+\\.\\d+)";
 Deno.test("releaseVersion: one release gives its tag; a list gives the highest version, not the newest published", () => {
   assertEquals(releaseVersion({ tag_name: "v15.0.14" }, SEMVER), "15.0.14");
   assertEquals(releaseVersion(FORGEJO_RELEASES, SEMVER), "17.0.4");
-  // 17.0.10 > 17.0.9: numeric order, not the order of the strings.
   assertEquals(
     releaseVersion([{ tag_name: "v17.0.9" }, { tag_name: "v17.0.10" }], SEMVER),
     "17.0.10",
@@ -165,8 +161,6 @@ Deno.test("releaseVersion: drafts, prereleases and tags without a version do not
   assertEquals(releaseVersion({}, SEMVER), null);
   assertEquals(releaseVersion(null, SEMVER), null);
 });
-
-// ---- checkUpdate ------------------------------------------------------------
 
 Deno.test("checkUpdate with a release list reports the highest version as latest", async () => {
   const { context, getWrittenResources } = createModelTestContext({
@@ -267,8 +261,6 @@ Deno.test("checkUpdate leaves updateAvailable null when no releaseApiUrl is set"
   assertEquals(data.updateAvailable, null);
 });
 
-// ---- safeUpdate -------------------------------------------------------------
-
 Deno.test("safeUpdate refuses to update an unhealthy container without force", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: { ...baseArgs, versionCommand: "/bin/app --version" },
@@ -303,14 +295,12 @@ Deno.test("safeUpdate rolls back and throws when the app is unhealthy after upda
     },
   });
 
-  // Phase flips as the update, then the rollback, are observed.
   let phase: "before" | "afterUpdate" | "afterRollback" = "before";
 
   const err = await assertRejects(
     () =>
       withMockedFetch(
         () => {
-          // Health URL: healthy before, broken after update, healthy after rollback.
           const status = phase === "afterUpdate" ? 502 : 200;
           return new Response("", { status });
         },
@@ -333,7 +323,6 @@ Deno.test("safeUpdate rolls back and throws when the app is unhealthy after upda
               );
             }
             if (c.includes("--version")) return sshOut("app 1.0.0");
-            // pct snapshot / stop / start / anything else
             return sshOut("");
           }, () =>
             model.methods.safeUpdate.execute({
@@ -349,7 +338,7 @@ Deno.test("safeUpdate rolls back and throws when the app is unhealthy after upda
   const result = getWrittenResources().at(-1)?.data;
   assertEquals(result?.outcome, "rolled-back");
   assertEquals(result?.rolledBack, true);
-  assertEquals(result?.healthyAfter, true); // healthy again post-rollback
+  assertEquals(result?.healthyAfter, true);
 });
 
 /**
@@ -509,8 +498,6 @@ Deno.test("safeUpdate snapshot:true rolls back on an unhealthy update", async ()
   assertEquals(result?.snapshotTaken, true);
 });
 
-// ---- discoverApp ------------------------------------------------------------
-
 Deno.test("discoverApp parses app defaults from the ct script and recognized vars from build.func", async () => {
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: { ...baseArgs, app: "testapp" },
@@ -535,7 +522,6 @@ Deno.test("discoverApp parses app defaults from the ct script and recognized var
   assertEquals(data.appDefaults.var_os, "debian");
   assertEquals(data.recognizedVars.includes("var_ctid"), true);
 
-  // vars[] enriches names with default + description + group parsed from build.func.
   const vars = (getWrittenResources()[0].data as {
     vars: Array<
       {
@@ -562,22 +548,23 @@ Deno.test("status uses serviceActiveCommand for non-systemd (Alpine/OpenRC)", as
     },
   });
 
+  const remotes: string[] = [];
   await withMockedCommand((_cmd, args) => {
     const c = remoteCommand(args);
+    remotes.push(c);
     if (c.includes("pct status")) return sshOut("status: running");
     if (c.includes("rc-service valkey status")) return sshOut("started", 0);
-    if (c.includes("systemctl")) return sshOut("not found", 127); // must NOT be used
+    if (c.includes("systemctl")) return sshOut("not found", 127);
     if (c.includes("--version")) return sshOut("Valkey server v=9.0.4 sha=0:1");
     return sshOut("");
   }, () => model.methods.status.execute({}, asCtx(context)));
 
+  assertEquals(remotes.filter((c) => c.includes("systemctl")), []);
   const data = getWrittenResources()[0].data;
   assertEquals(data.serviceActive, true);
   assertEquals(data.healthy, true);
   assertEquals(data.installedVersion, "9.0.4");
 });
-
-// ---- previewInstall ---------------------------------------------------------
 
 Deno.test("previewInstall summarizes provisioning, steps, packages, downloads, and services", async () => {
   const { context, getWrittenResources } = createModelTestContext({
@@ -646,8 +633,6 @@ Deno.test("manage methods require node/ctid/service", async () => {
   );
 });
 
-// ---- install ----------------------------------------------------------------
-
 Deno.test("install refuses when a container already exists at ctid", async () => {
   const { context } = createModelTestContext({
     globalArgs: { ...baseArgs, app: "testapp" },
@@ -690,7 +675,7 @@ Deno.test("install provisions a new container and reports it healthy", async () 
       withMockedCommand((_cmd, args) => {
         const c = remoteCommand(args);
         if (c.includes("curl -fsSL")) {
-          installed = true; // the install command itself
+          installed = true;
           return sshOut("Completed successfully!");
         }
         if (c.includes("pct status")) {
@@ -708,10 +693,8 @@ Deno.test("install provisions a new container and reports it healthy", async () 
   assertEquals(data?.created, true);
   assertEquals(data?.healthy, true);
   assertEquals(data?.app, "testapp");
-  assertEquals(data?.unknownVars, []); // var_cpu is recognized
+  assertEquals(data?.unknownVars, []);
 });
-
-// ---- pre-flight checks ------------------------------------------------------
 
 type CheckName = keyof typeof model.checks;
 type CheckCtx = Parameters<typeof model.checks["node-reachable"]["execute"]>[0];
@@ -725,7 +708,6 @@ const READ_ONLY_METHODS = [
   "privileges",
 ];
 
-/** Run one check against stubbed ssh output; returns the result and the remote commands it ran. */
 async function runCheck(
   name: CheckName,
   opts: {
@@ -1013,7 +995,7 @@ Deno.test("rollback checks do not need a healthy or running container (recovery 
     commands.push(remote);
     if (remote.includes("command -v pct")) return sshOut("/usr/sbin/pct");
     if (remote.includes("pct listsnapshot")) return sshOut(SNAP_LIST);
-    return sshOut("status: stopped", 3); // anything else: dead container
+    return sshOut("status: stopped", 3);
   };
   for (const name of ["node-reachable", "snapshot-available"] as const) {
     const { result } = await runCheck(name, { handler });
@@ -1033,26 +1015,20 @@ Deno.test("rollback checks do not need a healthy or running container (recovery 
   ]);
 });
 
-// ---- reach ssh and nodeModel ------------------------------------------------
-
 const NODE_MODEL = "my-node";
 const SNAP = "preupdate-20260913T120500Z";
-/** A URL the update script fetches, as the URL probe reports it. */
 const CT_URL =
   "https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/ct/app.sh";
-/** The container's own app settings for the reach ssh runs below. */
 const SSH_APP = {
   versionCommand: "/bin/app --version",
   healthUrl: "https://app.example.test/health",
 };
 
-/** baseArgs for reach ssh: no node; the container's own host (ctHost) is reached instead. */
 function sshArgs(extra: Record<string, unknown> = {}): Record<string, unknown> {
   const { node: _node, ...rest } = baseArgs;
   return { ...rest, reach: "ssh", ctHost: "ct601", ...extra };
 }
 
-/** The `--input` values of a mocked swamp call, in order. */
 function mockedInputs(args: string[]): string[] {
   return args.flatMap((a, i) => (args[i - 1] === "--input" ? [a] : []));
 }
@@ -1528,7 +1504,6 @@ Deno.test("reach ssh: reach-ssh-ready refuses an update that sudo cannot grant o
     "updateCommand must be",
   );
 
-  // safeUpdate takes a snapshot unless snapshot is false.
   const noSnap = await runCheck("reach-ssh-ready", {
     globalArgs: sshArgs(),
     methodArgs: {},

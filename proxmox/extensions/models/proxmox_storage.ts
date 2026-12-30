@@ -4,28 +4,14 @@ import {
   dropRemovedAuthArgs,
   fetchWithCurl,
   hasUnresolvedAuth,
+  ProxmoxConnectionArgs,
   resolveAuth,
   tlsOptions,
   waitForTask,
 } from "./lib/proxmox.ts";
 
-const GlobalArgs = z.object({
-  apiUrl: z.string().describe(
-    "Proxmox API base URL (e.g., https://192.0.2.10:8006)",
-  ),
-  node: z.string().describe("Proxmox node name"),
+const GlobalArgs = ProxmoxConnectionArgs.extend({
   storage: z.string().describe("Storage name to download into (e.g., local)"),
-  skipTlsVerify: z.boolean().default(true).describe(
-    "Skip TLS certificate verification (curl -k). Ignored when caCert is set.",
-  ),
-  caCert: z.string().optional().describe(
-    "PEM CA certificate(s) that sign a self-signed API certificate (for a cluster, /etc/pve/pve-root-ca.pem). When set, every API call checks the certificate and host name with curl --cacert, and skipTlsVerify has no effect. Linux curl then trusts this CA only; the macOS system curl also keeps trusting the system roots. Not needed when the API has a publicly trusted certificate: set skipTlsVerify false instead.",
-  ),
-  tokenId: z.string().optional().describe(
-    "Proxmox API token id, user@realm!tokenname (used with tokenSecret; the only auth)",
-  ),
-  tokenSecret: z.string().optional().describe("Proxmox API token secret")
-    .meta({ sensitive: true }),
 });
 
 type StorageGlobalArgs = z.infer<typeof GlobalArgs>;
