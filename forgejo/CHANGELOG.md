@@ -9,6 +9,21 @@ before the publish time, so such a tag can differ a little from the published
 archive. A release with no tag has no matching commit in this repository (it was
 published before the monorepo, or from a squashed branch).
 
+## 2026.12.30.1 (2026-12-30)
+
+Clean-up of the code comments. Comments that only said again what the code says
+are removed. Where a comment made up for an unclear name, the name is clearer
+now and the comment is gone. Comments that did not match the code are correct
+now. Two new tests keep two rules: the token scopes of `ensureUserToken` hold no
+admin scope, `all` or `public-only`, and the password alphabet has 64 different
+characters.
+
+The `waitRun` description and the README now say that `waitRun` also reads again
+after HTTP 429. The code did that before.
+
+No method, argument, resource or global argument changes. The behavior does not
+change.
+
 ## 2026.12.22.2 (2026-12-29)
 
 New webhook scheme @dmc/forgejo-package for `swamp serve`: it checks the
