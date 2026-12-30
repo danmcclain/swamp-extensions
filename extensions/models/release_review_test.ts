@@ -8,7 +8,14 @@ import {
   useRepo,
 } from "../../scripts/release/lib.ts";
 import type { CommentFinding } from "../../scripts/release/lib.ts";
-import { checkComments, decide, model, reviewerEnv } from "./release_review.ts";
+import {
+  auditBatches,
+  batchDiff,
+  checkComments,
+  decide,
+  model,
+  reviewerEnv,
+} from "./release_review.ts";
 
 const pass = (id: string) => ({ id, verdict: "pass" as const, note: "" });
 const finding = (severity: Finding["severity"], dimension = "a"): Finding => ({
@@ -274,4 +281,39 @@ Deno.test("auditComments needs no release, and its token is sensitive", () => {
   });
   assert.throws(() => args.parse({ extension: "../x" }));
   assert.ok(model.resources["comment-audit"]);
+});
+
+Deno.test("auditBatches: every line once, large files cut, at most `size` lines a batch", () => {
+  const lines = (n: number, tag: string) =>
+    Array.from({ length: n }, (_, i) => `${tag}${i + 1}`).join("\n") + "\n";
+  const batches = auditBatches([
+    { path: "a/big.ts", text: lines(7, "b") },
+    { path: "a/x.ts", text: lines(2, "x") },
+    { path: "a/y.ts", text: lines(1, "y") },
+  ], 3);
+  assert.deepEqual(
+    batches.map((b) => b.map((p) => `${p.path}:${p.start}-${p.end}`)),
+    [
+      ["a/big.ts:1-3"],
+      ["a/big.ts:4-6"],
+      ["a/big.ts:7-7", "a/x.ts:1-2"],
+      ["a/y.ts:1-1"],
+    ],
+  );
+  const all = batches.flat().flatMap((p) => p.lines);
+  assert.equal(all.length, 10);
+  assert.equal(new Set(all).size, 10);
+  assert.deepEqual(auditBatches([{ path: "a/e.ts", text: "" }], 3), []);
+});
+
+Deno.test("batchDiff: the hunk starts at the piece's first line", () => {
+  const [[first], [second]] = auditBatches([
+    { path: "a/x.ts", text: "one\ntwo\nthree\n" },
+  ], 2);
+  assert.equal(
+    batchDiff([first]),
+    "diff --git a/a/x.ts b/a/x.ts\n--- /dev/null\n+++ b/a/x.ts\n" +
+      "@@ -0,0 +1,2 @@\n+one\n+two\n",
+  );
+  assert.match(batchDiff([second]), /@@ -0,0 \+3,1 @@\n\+three\n$/);
 });

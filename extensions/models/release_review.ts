@@ -586,6 +586,8 @@ async function askComments(
     since: string;
     base: string;
     what: string;
+    /** The diff to review, instead of `since..commit`. */
+    diff?: string;
   },
   claudeToken: string | undefined,
   context: Ctx,
@@ -595,7 +597,11 @@ async function askComments(
     await show(w.commit, COMMENT_PROMPT);
   if (!prompt) throw new Error(`${COMMENT_PROMPT} is missing`);
   const { answer, ...usage } = await withTree(w.commit, async (tree) => {
-    await writeDiff(w.extension, w.since, w.commit, `${tree}/COMMENTS.diff`);
+    if (w.diff === undefined) {
+      await writeDiff(w.extension, w.since, w.commit, `${tree}/COMMENTS.diff`);
+    } else {
+      await Deno.writeTextFile(`${tree}/COMMENTS.diff`, w.diff);
+    }
     return await ask<{ findings: CommentFinding[] }>(
       tree,
       `${prompt}\n\nExtension: ${w.extension}/, ${w.what}\n` +
@@ -679,25 +685,114 @@ async function auditComments(
 ) {
   useRepo(context.repoDir);
   const commit = (await git("rev-parse", "HEAD")).trim();
-  if (!(await git("ls-tree", "--name-only", commit, `${extension}/`)).trim()) {
-    throw new Error(`${extension}/ is not in ${commit.slice(0, 12)}`);
+  const paths = (await git(
+    "ls-tree",
+    "-r",
+    "--name-only",
+    commit,
+    "--",
+    `${extension}/`,
+  )).split("\n").filter((p) => p && !NOT_CODE.test(p));
+  if (paths.length === 0) {
+    throw new Error(`${extension}/ has no code in ${commit.slice(0, 12)}`);
   }
-  const result = await askComments(
-    {
-      extension,
-      commit,
-      since: EMPTY_TREE,
-      base,
-      what: "all of its code: every comment counts as added",
-    },
-    claudeToken,
-    context,
-  );
+  const files = [];
+  for (const path of paths) {
+    files.push({ path, text: await show(commit, path) ?? "" });
+  }
+  // One reviewer run cannot read a large extension to the end, and does not
+  // say so when it stops early: give it a part of the code at a time.
+  const batches = auditBatches(files, AUDIT_BATCH_LINES);
+  const findings: CommentFinding[] = [];
+  const usage = { durationMs: 0, costUsd: 0, turns: 0 };
+  for (const [i, batch] of batches.entries()) {
+    context.logger.info("Part {n} of {all}: {files}", {
+      n: i + 1,
+      all: batches.length,
+      files: batch.map((p) => `${p.path}:${p.start}-${p.end}`).join(" "),
+    });
+    const part = await askComments(
+      {
+        extension,
+        commit,
+        since: EMPTY_TREE,
+        base,
+        what: "all of its code: every comment counts as added. This diff " +
+          "holds one part of the code; the line numbers are those of the files",
+        diff: batchDiff(batch),
+      },
+      claudeToken,
+      context,
+    );
+    findings.push(...part.findings);
+    usage.durationMs += part.durationMs ?? 0;
+    usage.costUsd += part.costUsd ?? 0;
+    usage.turns += part.turns ?? 0;
+  }
   return {
     dataHandles: [
-      await context.writeResource("comment-audit", "comment-audit", result),
+      await context.writeResource("comment-audit", "comment-audit", {
+        extension,
+        commit,
+        model: MODEL,
+        reviewedAt: new Date().toISOString(),
+        findings,
+        ...usage,
+      }),
     ],
   };
+}
+
+/** Files that hold no code comments to review. */
+const NOT_CODE = /(\.md|\.json|\.lock|\.ya?ml|LICENSE[^/]*)$/i;
+const AUDIT_BATCH_LINES = 3000;
+
+/** A range of lines of one file, counted from 1. */
+interface Piece {
+  path: string;
+  start: number;
+  end: number;
+  lines: string[];
+}
+
+/** The files cut into pieces of at most `size` lines, packed in order into
+ *  batches of at most `size` lines. */
+export function auditBatches(
+  files: { path: string; text: string }[],
+  size: number,
+): Piece[][] {
+  const batches: Piece[][] = [];
+  let batch: Piece[] = [];
+  let used = 0;
+  for (const { path, text } of files) {
+    const all = text.split("\n");
+    if (all.at(-1) === "") all.pop();
+    for (let from = 0; from < all.length; from += size) {
+      const lines = all.slice(from, from + size);
+      if (used + lines.length > size && batch.length) {
+        batches.push(batch);
+        batch = [];
+        used = 0;
+      }
+      batch.push({ path, start: from + 1, end: from + lines.length, lines });
+      used += lines.length;
+    }
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+/** A diff that adds the pieces, so each line keeps its number in the file. */
+export function batchDiff(batch: Piece[]): string {
+  return batch.map((p) =>
+    [
+      `diff --git a/${p.path} b/${p.path}`,
+      "--- /dev/null",
+      `+++ b/${p.path}`,
+      `@@ -0,0 +${p.start},${p.lines.length} @@`,
+      ...p.lines.map((l) => `+${l}`),
+    ].join("\n")
+  ).join("\n") + "\n";
 }
 
 async function review(
