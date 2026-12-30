@@ -10,7 +10,6 @@ const config = {
   versions: ["testing"],
 };
 
-/** A container package event with Forgejo's payload shape. */
 function payload(over: Record<string, unknown> = {}, action = "created") {
   return {
     action,
@@ -71,8 +70,6 @@ function handle(body: unknown, event = "package", cfg = config) {
     answer: h.respond({ body: out, headers: seen, route: "/hooks/p" }),
   };
 }
-
-// ------------------------------------------------------------------ verify
 
 Deno.test("conforms: accepts Forgejo's signature and rejects every other", async () => {
   const body = JSON.stringify(payload());
@@ -136,14 +133,13 @@ Deno.test("verify: matches a published HMAC-SHA256 vector (RFC 4231, case 2)", a
 });
 
 Deno.test("verify: an empty secret never verifies", async () => {
-  // HMAC-SHA256 with an empty key and an empty body, a value anybody can make.
-  const empty =
+  const hmacOfEmptyKeyAndBody =
     "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad";
   const h = webhook.createHandler(config);
   assertEquals(
     await h.verify(
       new Uint8Array(),
-      new Headers({ "x-forgejo-signature": empty }),
+      new Headers({ "x-forgejo-signature": hmacOfEmptyKeyAndBody }),
       "",
     ),
     false,
@@ -168,8 +164,6 @@ Deno.test("hexDigest: 32 bytes, or null", () => {
     assertEquals(hexDigest(s), null);
   }
 });
-
-// ------------------------------------------------------- transform, respond
 
 Deno.test("the wanted event starts a run, with the small body only", () => {
   const { body, answer } = handle(payload());

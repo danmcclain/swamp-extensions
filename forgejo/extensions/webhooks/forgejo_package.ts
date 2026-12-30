@@ -34,8 +34,7 @@ const EVENT_HEADER = "x-forgejo-event-type";
 /** A UUID per delivery. The signature does not cover it: for tracing only. */
 const DELIVERY_HEADER = "x-forgejo-delivery";
 
-/** One entry of an allowlist: not empty and no whitespace in it. */
-const Exact = z.string().min(1).max(255).regex(
+const WhitespaceFreeString = z.string().min(1).max(255).regex(
   /^\S+$/,
   "must not hold whitespace",
 );
@@ -44,14 +43,16 @@ const Exact = z.string().min(1).max(255).regex(
  *  owner does not matter): no pattern, no default for what may start a run. A
  *  container tag that is not lower case is refused, because it can never match. */
 export const PackageWebhookConfig = z.strictObject({
-  owner: Exact.describe("Login of the package owner, e.g. acme"),
-  packages: z.array(Exact).min(1).describe(
+  owner: WhitespaceFreeString.describe("Login of the package owner, e.g. acme"),
+  packages: z.array(WhitespaceFreeString).min(1).describe(
     "Package names that may start a run, without the owner: my-repo/my-image for the container acme/my-repo/my-image",
   ),
-  versions: z.array(Exact).min(1).describe(
+  versions: z.array(WhitespaceFreeString).min(1).describe(
     "Versions that may start a run; for a container these are tags in lower case, e.g. testing",
   ),
-  type: Exact.default("container").describe("Package type, e.g. container"),
+  type: WhitespaceFreeString.default("container").describe(
+    "Package type, e.g. container",
+  ),
 }).superRefine((c, ctx) => {
   // Other types keep the case of a version, e.g. Maven's 1.0-SNAPSHOT.
   if (c.type !== "container") return;
@@ -66,7 +67,6 @@ export const PackageWebhookConfig = z.strictObject({
   });
 });
 
-/** The parsed `config` of a route. */
 export type PackageWebhookConfigT = z.infer<typeof PackageWebhookConfig>;
 
 /** What the workflow gets as `webhook.body`. A field that the delivery does not
@@ -83,29 +83,25 @@ export interface PackageEvent {
   deliveryId: string;
 }
 
-/** The payload swamp gives to `respond`. */
-interface Payload {
+interface RespondInput {
   body: unknown;
   headers: Record<string, string>;
   route: string;
 }
 
-/** The answer of `respond`. */
-interface Answer {
+interface RespondResult {
   status: number;
   body?: unknown;
   enqueue: boolean;
 }
 
-/** A field of an object; undefined when `o` is no object. */
 function field(o: unknown, key: string): unknown {
   return typeof o === "object" && o !== null && Object.hasOwn(o, key)
     ? (o as Record<string, unknown>)[key]
     : undefined;
 }
 
-/** A string, or an empty string for every other value. */
-function str(v: unknown): string {
+function stringOrEmpty(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
 
@@ -140,21 +136,20 @@ export async function verifySignature(
   return await crypto.subtle.verify("HMAC", key, mac, new Uint8Array(body));
 }
 
-/** Keep the fields that the filter and the workflow use. */
 export function toPackageEvent(
   body: unknown,
   headers: Record<string, string>,
 ): PackageEvent {
   const pkg = field(body, "package");
   return {
-    event: str(headers[EVENT_HEADER]),
-    action: str(field(body, "action")),
-    type: str(field(pkg, "type")),
+    event: stringOrEmpty(headers[EVENT_HEADER]),
+    action: stringOrEmpty(field(body, "action")),
+    type: stringOrEmpty(field(pkg, "type")),
     // A login keeps the case it was made in, but an image reference is lower case.
-    owner: str(field(field(pkg, "owner"), "login")).toLowerCase(),
-    name: str(field(pkg, "name")),
-    version: str(field(pkg, "version")),
-    deliveryId: str(headers[DELIVERY_HEADER]),
+    owner: stringOrEmpty(field(field(pkg, "owner"), "login")).toLowerCase(),
+    name: stringOrEmpty(field(pkg, "name")),
+    version: stringOrEmpty(field(pkg, "version")),
+    deliveryId: stringOrEmpty(headers[DELIVERY_HEADER]),
   };
 }
 
@@ -174,7 +169,6 @@ export function ignoreReason(
   return null;
 }
 
-/** The `@dmc/forgejo-package` webhook scheme. */
 export const webhook = {
   type: "@dmc/forgejo-package",
   name: "Forgejo package",
@@ -196,7 +190,7 @@ export const webhook = {
         body: unknown,
         headers: Record<string, string>,
       ): PackageEvent => toPackageEvent(body, headers),
-      respond: (payload: Payload): Answer | undefined => {
+      respond: (payload: RespondInput): RespondResult | undefined => {
         const reason = ignoreReason(payload.body as PackageEvent, config);
         return reason === null ? undefined : {
           status: 200,
