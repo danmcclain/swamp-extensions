@@ -16,7 +16,8 @@ added, removed or renamed.
 
 - The node snapshot methods (`snapshotVm`, `rollbackVm`, `deleteVmSnapshot`,
   `snapshotCt`, `rollbackCt`, `deleteCtSnapshot`) now refuse a snapshot name of
-  1 character. Proxmox needs 2 to 40 characters, so it refused such a name only
+  1 character, and the name `current`, which Proxmox keeps for the live state of
+  the guest. Proxmox needs 2 to 40 characters, so it refused such a name only
   after the method had started. The vm `snapshot-name-valid` check uses the same
   rule.
 - Node `listGuests` no longer reports a link-local address (`169.254.*`) as the

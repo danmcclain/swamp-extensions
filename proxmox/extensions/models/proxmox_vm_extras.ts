@@ -18,6 +18,7 @@ import {
   hasUnresolvedAuth,
   type ProxmoxAuth,
   resolveAuth,
+  SNAPSHOT_NAME_RE,
   stringArg,
   type TlsOptions,
   tlsOptions,
@@ -297,9 +298,6 @@ async function vmSnapshotNames(
   };
 }
 
-/** Proxmox snapshot names: a letter first, then letters, digits, _ or -; 2-40 chars. */
-const SNAPNAME_RE = /^[A-Za-z][A-Za-z0-9_-]{1,39}$/;
-
 const preflightChecks = {
   "guest-exists": {
     description:
@@ -423,7 +421,7 @@ const preflightChecks = {
     execute: (ctx: VmCheckContext): Promise<CheckResult> => {
       const snapname = stringArg(ctx, "snapname");
       const bad = snapname !== undefined &&
-        (!SNAPNAME_RE.test(snapname) || snapname === "current");
+        !SNAPSHOT_NAME_RE.test(snapname);
       return Promise.resolve(
         bad
           ? {

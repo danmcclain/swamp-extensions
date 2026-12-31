@@ -25,6 +25,7 @@ import {
   ProxmoxConnectionArgs,
   pveCall,
   resolveAuth,
+  SNAPSHOT_NAME_RE,
   tlsOptions,
   validateConnection,
   waitForTask,
@@ -44,9 +45,6 @@ interface Ctx {
 }
 
 const SNAPSHOT_TASK_TIMEOUT_SECONDS = 600;
-
-/** Proxmox snapshot names: a letter, then letters, digits, `_` or `-`. */
-const SNAPSHOT_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 
 /** Proxmox privilege names, e.g. `VM.Audit` or `Sys.Audit`. */
 const PRIVILEGE_NAME_RE = /^[A-Za-z][A-Za-z0-9.]*$/;
@@ -181,7 +179,7 @@ const PermissionsSchema = z.object({
 const VmidArg = z.number().int().positive().describe("VM id");
 const SnapshotNameArg = z.string().regex(
   SNAPSHOT_NAME_RE,
-  "snapshot name must start with a letter and use only letters, digits, _ or - (max 40)",
+  'snapshot name must start with a letter and use only letters, digits, _ or - (2 to 40 characters), and must not be "current"',
 );
 const PermissionPathArg = z.string()
   .regex(

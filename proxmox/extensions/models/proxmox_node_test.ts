@@ -316,10 +316,25 @@ Deno.test("listVmSnapshots drops the 'current' pseudo-snapshot", async () => {
   ]);
 });
 
-Deno.test("snapshot name arguments reject path characters", () => {
+Deno.test("snapshot name arguments reject path characters and the wrong length", () => {
   const args = model.methods.rollbackVm.arguments;
   assert(args.safeParse({ vmid: 101, name: "pre-a_1" }).success);
-  for (const bad of ["../x", "a/b", "1abc", "", "a b"]) {
+  assert(args.safeParse({ vmid: 101, name: "ab" }).success);
+  assert(args.safeParse({ vmid: 101, name: "a".repeat(40) }).success);
+  assert(args.safeParse({ vmid: 101, name: "current-1" }).success);
+  assert(args.safeParse({ vmid: 101, name: "Current" }).success);
+  for (
+    const bad of [
+      "../x",
+      "a/b",
+      "1abc",
+      "",
+      "a b",
+      "x",
+      "a".repeat(41),
+      "current",
+    ]
+  ) {
     assertFalse(args.safeParse({ vmid: 101, name: bad }).success, bad);
   }
   assert(
@@ -644,7 +659,7 @@ Deno.test("snapshotVm posts to the node a VM runs on after it migrated", async (
 Deno.test("CT method arguments reject a bad snapshot name and a non-positive vmid", () => {
   const args = model.methods.rollbackCt.arguments;
   assert(args.safeParse({ vmid: 201, name: "pre-a_1" }).success);
-  for (const bad of ["../x", "a/b", "1abc", "", "a b"]) {
+  for (const bad of ["../x", "a/b", "1abc", "", "a b", "current"]) {
     assertFalse(args.safeParse({ vmid: 201, name: bad }).success, bad);
   }
   for (const vmid of [0, -1]) {

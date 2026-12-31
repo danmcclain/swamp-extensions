@@ -543,6 +543,13 @@ export function createMethodLogger(context: { logger?: unknown }) {
   };
 }
 
+/**
+ * A Proxmox snapshot name (pve-snapshot-name: format pve-configid, maxLength 40): a letter,
+ * then letters, digits, `_` or `-`; 2 to 40 characters. Not `current`: Proxmox
+ * keeps that name for the live state of the guest.
+ */
+export const SNAPSHOT_NAME_RE = /^(?!current$)[A-Za-z][A-Za-z0-9_-]{1,39}$/;
+
 /** A Proxmox pool name: one name, no `/`, so no nested pools. */
 export const POOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 

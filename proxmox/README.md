@@ -38,7 +38,7 @@ this type.
   no `VM.Audit` on it), is listed twice, or is the other kind (a CT id for a VM
   method). `rollbackCt` starts the CT again (Proxmox stops a CT to roll it
   back), which needs `VM.PowerMgmt`. Snapshot names must start with a letter and
-  use letters, digits, `_` or `-`.
+  use letters, digits, `_` or `-`, with 2 to 40 characters.
 - `permissions` — read-only: the effective privileges of the calling token or
   user, or of another `userid`, optionally for one ACL `path`, with their
   propagate flags.
