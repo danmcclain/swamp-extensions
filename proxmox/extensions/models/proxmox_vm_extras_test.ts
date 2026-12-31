@@ -5,6 +5,13 @@ import {
 } from "jsr:@std/assert@1";
 import { withMockedCommand } from "jsr:@systeminit/swamp-testing@0.20260604.20";
 import { typedTestContext } from "./lib/test_context.ts";
+import {
+  FailedAnswer,
+  httpOutput,
+  type RouteKey,
+  router,
+  type Seen,
+} from "./lib/test_router.ts";
 import * as extras from "./proxmox_vm_extras.ts";
 import { model } from "./proxmox_vm.ts";
 
@@ -29,13 +36,6 @@ const globalArgs = {
   tokenId: "swamp@pve!automation",
   tokenSecret: "11111111-2222-3333-4444-555555555555",
 };
-
-function httpOutput(status: number, body: unknown) {
-  return {
-    stdout: `HTTP/1.1 ${status} OK\r\n\r\n${JSON.stringify(body)}`,
-    code: 0,
-  };
-}
 
 const clusterCheck = vmExtraChecks["cluster-has-migration-target"];
 const migrate = vmExtraMethods.migrate;
@@ -103,14 +103,17 @@ Deno.test("migrate moves a running VM to the target node", async () => {
     globalArgs,
   });
 
+  const upid = "UPID:pve:00000004:qmigrate:";
+  const { seen, handler } = router({
+    "GET /nodes/pve/qemu": {
+      data: [{ vmid: 100, name: "test-vm", status: "running" }],
+    },
+    "POST /nodes/pve/qemu/100/migrate": { data: upid },
+    ...taskOk(upid),
+  });
+
   await withMockedCommand(
-    [
-      httpOutput(200, {
-        data: [{ vmid: 100, name: "test-vm", status: "running" }],
-      }), // resolveVmId
-      httpOutput(200, { data: "UPID:pve:00000004:qmigrate:" }), // migrate POST
-      httpOutput(200, { data: { status: "stopped", exitstatus: "OK" } }), // waitForTask
-    ],
+    handler,
     () =>
       migrate.execute(
         { vmName: "test-vm", target: "pve2", online: true },
@@ -118,6 +121,8 @@ Deno.test("migrate moves a running VM to the target node", async () => {
       ),
   );
 
+  assertEquals(seen.length, 3);
+  assertEquals(formBody(seen[1]).get("target"), "pve2");
   const written = getWrittenResources()[0].data;
   assertEquals(written.success, true);
   assertEquals(written.sourceNode, "pve");
@@ -126,11 +131,12 @@ Deno.test("migrate moves a running VM to the target node", async () => {
 
 Deno.test("migrate throws when the VM is not found", async () => {
   const { context } = testContext({ globalArgs });
+  const { handler } = router({ "GET /nodes/pve/qemu": { data: [] } });
 
   await assertRejects(
     () =>
       withMockedCommand(
-        [httpOutput(200, { data: [] })],
+        handler,
         () =>
           migrate.execute(
             { vmName: "does-not-exist", target: "pve2", online: true },
@@ -150,13 +156,13 @@ const baseCreateArgs = {
   diskStorage: "nfs",
 };
 
-function formBody(call: { body: string | null }): URLSearchParams {
+function formBody(call: Seen): URLSearchParams {
   return new URLSearchParams(call.body ?? "");
 }
 
 async function runCreate(
   args: Record<string, unknown>,
-  responses: Array<{ stdout: string; code: number }>,
+  routes: Record<RouteKey, unknown>,
 ) {
   const { context, getWrittenResources } = testContext({
     globalArgs,
@@ -165,33 +171,38 @@ async function runCreate(
     ...baseCreateArgs,
     ...args,
   });
-  // The body file is removed when the call returns, so read it during the call.
-  const bodies: (string | null)[] = [];
-  let next = 0;
-  const { calls } = await withMockedCommand(
-    (_cmd: string, a: string[]) => {
-      const i = a.indexOf("--data-binary");
-      bodies.push(
-        i === -1 ? null : Deno.readTextFileSync(a[i + 1].replace(/^@/, "")),
-      );
-      return responses[next++];
-    },
+  const { seen, handler } = router(routes);
+  await withMockedCommand(
+    handler,
     () => createFromImage.execute(parsed, context),
   );
-  return {
-    calls: calls.map((c, i) => ({ ...c, body: bodies[i] })),
-    written: getWrittenResources()[0]?.data,
-  };
+  return { calls: seen, written: getWrittenResources()[0]?.data };
 }
 
-const createOk = [
-  httpOutput(200, { data: "UPID:pve:00000001:qmcreate:" }), // create POST
-  httpOutput(200, { data: { status: "stopped", exitstatus: "OK" } }), // waitForTask
-];
-const cloudInitOk = httpOutput(200, { data: null }); // cloud-init PUT
+const CREATE_UPID = "UPID:pve:00000001:qmcreate:";
+const RESIZE_UPID = "UPID:pve:00000002:resize:";
+const DESTROY_UPID = "UPID:pve:00000003:qmdestroy:";
+const CREATE = "POST /nodes/pve/qemu";
+const RESIZE = "PUT /nodes/pve/qemu/300/resize";
+const CLOUD_INIT = "PUT /nodes/pve/qemu/300/config";
+const DESTROY =
+  "DELETE /nodes/pve/qemu/300?purge=1&destroy-unreferenced-disks=1";
+
+const taskStatus = (upid: string) =>
+  `GET /nodes/pve/tasks/${encodeURIComponent(upid)}/status` as const;
+const taskEnds = (upid: string, exitstatus: string) => ({
+  [taskStatus(upid)]: { data: { status: "stopped", exitstatus } },
+});
+const taskOk = (upid: string) => taskEnds(upid, "OK");
+
+const createOk = { [CREATE]: { data: CREATE_UPID }, ...taskOk(CREATE_UPID) };
+const cloudInitOk = { [CLOUD_INIT]: { data: null } };
 
 Deno.test("createFromImage sends the defaults when no hardware inputs are given", async () => {
-  const { calls, written } = await runCreate({}, [...createOk, cloudInitOk]);
+  const { calls, written } = await runCreate({}, {
+    ...createOk,
+    ...cloudInitOk,
+  });
 
   const create = formBody(calls[0]);
   assertEquals(create.get("cpu"), "Broadwell-noTSX");
@@ -208,10 +219,7 @@ Deno.test("createFromImage sends the defaults when no hardware inputs are given"
   );
   // No diskSize: create, wait, cloud-init — and no resize call.
   assertEquals(calls.length, 3);
-  assertEquals(
-    calls.some((c: { args: string[] }) => c.args.join(" ").includes("/resize")),
-    false,
-  );
+  assertEquals(calls.some((c) => c.url.includes("/resize")), false);
   assertEquals(written.success, true);
 });
 
@@ -225,7 +233,7 @@ Deno.test("createFromImage passes explicit hardware inputs through", async () =>
       serialConsole: false,
       diskOptions: "cache=writeback",
     },
-    [...createOk, cloudInitOk],
+    { ...createOk, ...cloudInitOk },
   );
 
   const create = formBody(calls[0]);
@@ -241,10 +249,10 @@ Deno.test("createFromImage passes explicit hardware inputs through", async () =>
 });
 
 Deno.test("createFromImage with bios ovmf adds an EFI vars disk on diskStorage, without Secure Boot keys", async () => {
-  const { calls } = await runCreate({ bios: "ovmf", machine: "q35" }, [
+  const { calls } = await runCreate({ bios: "ovmf", machine: "q35" }, {
     ...createOk,
-    cloudInitOk,
-  ]);
+    ...cloudInitOk,
+  });
 
   const create = formBody(calls[0]);
   assertEquals(create.get("bios"), "ovmf");
@@ -253,17 +261,20 @@ Deno.test("createFromImage with bios ovmf adds an EFI vars disk on diskStorage, 
 });
 
 Deno.test("createFromImage puts the VM in pool and records it", async () => {
-  const { calls, written } = await runCreate({ pool: "image-build" }, [
+  const { calls, written } = await runCreate({ pool: "image-build" }, {
     ...createOk,
-    cloudInitOk,
-  ]);
+    ...cloudInitOk,
+  });
 
   assertEquals(formBody(calls[0]).get("pool"), "image-build");
   assertEquals(written.pool, "image-build");
 });
 
 Deno.test("createFromImage without pool sends no pool and records none", async () => {
-  const { calls, written } = await runCreate({}, [...createOk, cloudInitOk]);
+  const { calls, written } = await runCreate({}, {
+    ...createOk,
+    ...cloudInitOk,
+  });
 
   assertEquals(formBody(calls[0]).has("pool"), false);
   assertEquals("pool" in written, false);
@@ -295,10 +306,10 @@ Deno.test("createFromImage rejects an unknown bios and a malformed machine", () 
 });
 
 Deno.test("createFromImage with an empty diskOptions adds no trailing comma", async () => {
-  const { calls } = await runCreate({ diskOptions: "" }, [
+  const { calls } = await runCreate({ diskOptions: "" }, {
     ...createOk,
-    cloudInitOk,
-  ]);
+    ...cloudInitOk,
+  });
   assertEquals(
     formBody(calls[0]).get("virtio0"),
     "nfs:0,import-from=nfs:import/rocky10.qcow2",
@@ -306,34 +317,37 @@ Deno.test("createFromImage with an empty diskOptions adds no trailing comma", as
 });
 
 Deno.test("createFromImage grows virtio0 to diskSize before cloud-init (resize task)", async () => {
-  const { calls, written } = await runCreate({ diskSize: 32 }, [
+  const { calls, written } = await runCreate({ diskSize: 32 }, {
     ...createOk,
-    httpOutput(200, { data: "UPID:pve:00000002:resize:" }), // resize PUT
-    httpOutput(200, { data: { status: "stopped", exitstatus: "OK" } }), // waitForTask
-    cloudInitOk,
-  ]);
+    [RESIZE]: { data: RESIZE_UPID },
+    ...taskOk(RESIZE_UPID),
+    ...cloudInitOk,
+  });
 
   const resize = calls[2];
-  assertStringIncludes(resize.args.join(" "), "/nodes/pve/qemu/300/resize");
+  assertEquals(resize.method, "PUT");
+  assertStringIncludes(resize.url, "/nodes/pve/qemu/300/resize");
   assertEquals(formBody(resize).get("disk"), "virtio0");
   assertEquals(formBody(resize).get("size"), "32G");
-  assertStringIncludes(calls[4].args.join(" "), "/qemu/300/config");
+  assertStringIncludes(calls[4].url, "/qemu/300/config");
+  assertEquals(calls.length, 5);
   assertStringIncludes(String(written.logs), "virtio0 is now 32G");
 });
 
 Deno.test("createFromImage accepts an inline resize (older Proxmox returns null)", async () => {
-  const { calls } = await runCreate({ diskSize: 32 }, [
+  const { calls } = await runCreate({ diskSize: 32 }, {
     ...createOk,
-    httpOutput(200, { data: null }), // resize PUT, no task
-    cloudInitOk,
-  ]);
+    [RESIZE]: { data: null },
+    ...cloudInitOk,
+  });
   assertEquals(calls.length, 4);
-  assertStringIncludes(calls[3].args.join(" "), "/qemu/300/config");
+  assertStringIncludes(calls[2].url, "/qemu/300/resize");
+  assertStringIncludes(calls[3].url, "/qemu/300/config");
 });
 
 async function runCreateFailing(
   args: Record<string, unknown>,
-  responses: Array<{ stdout: string; code: number }>,
+  routes: Record<RouteKey, unknown>,
 ) {
   const { context, getWrittenResources } = testContext({
     globalArgs,
@@ -342,8 +356,9 @@ async function runCreateFailing(
     ...baseCreateArgs,
     ...args,
   });
-  const { result, calls } = await withMockedCommand(
-    responses,
+  const { seen, handler } = router(routes);
+  const { result } = await withMockedCommand(
+    handler,
     async () => {
       try {
         await createFromImage.execute(parsed, context);
@@ -353,75 +368,78 @@ async function runCreateFailing(
       throw new Error("createFromImage did not throw");
     },
   );
-  return { error: result, calls, written: getWrittenResources() };
+  return { error: result, calls: seen, written: getWrittenResources() };
 }
 
-const http500 = (body: string) => ({
-  stdout: `HTTP/1.1 500 Internal Server Error\r\n\r\n${body}`,
-  code: 0,
-});
-const deleteOk = [
-  httpOutput(200, { data: "UPID:pve:00000003:qmdestroy:" }), // DELETE
-  httpOutput(200, { data: { status: "stopped", exitstatus: "OK" } }), // waitForTask
-];
+const refused = (message: string) =>
+  new FailedAnswer({ status: 500, body: { message } });
+const destroyOk = {
+  [DESTROY]: { data: DESTROY_UPID },
+  ...taskOk(DESTROY_UPID),
+};
 
 Deno.test("createFromImage removes the new VM when the resize is rejected", async () => {
-  const { error, calls, written } = await runCreateFailing({ diskSize: 4 }, [
+  const { error, calls, written } = await runCreateFailing({ diskSize: 4 }, {
     ...createOk,
-    http500("shrinking disks is not supported"),
-    ...deleteOk,
-  ]);
+    [RESIZE]: refused("shrinking disks is not supported"),
+    ...destroyOk,
+  });
 
   assertStringIncludes(error.message, "Failed to grow virtio0 to 4G");
   assertStringIncludes(error.message, "VM 300 was removed again");
-  const del = calls[3].args.join(" ");
-  assertStringIncludes(del, "-X DELETE");
+  const del = calls[3];
+  assertEquals(del.method, "DELETE");
   assertStringIncludes(
-    del,
+    del.url,
     "/nodes/pve/qemu/300?purge=1&destroy-unreferenced-disks=1",
   );
+  assertEquals(calls.length, 5);
   assertEquals(written.length, 0);
 });
 
 Deno.test("createFromImage removes the new VM when the resize task fails", async () => {
-  const { error } = await runCreateFailing({ diskSize: 32 }, [
+  const { error, calls } = await runCreateFailing({ diskSize: 32 }, {
     ...createOk,
-    httpOutput(200, { data: "UPID:pve:00000002:resize:" }),
-    httpOutput(200, { data: { status: "stopped", exitstatus: "ERROR" } }),
-    ...deleteOk,
-  ]);
+    [RESIZE]: { data: RESIZE_UPID },
+    ...taskEnds(RESIZE_UPID, "ERROR"),
+    ...destroyOk,
+  });
   assertStringIncludes(error.message, "Growing virtio0 to 32G failed");
   assertStringIncludes(error.message, "safe to re-run");
+  assertEquals(calls[4].method, "DELETE");
+  assertEquals(calls.length, 6);
 });
 
 Deno.test("createFromImage removes the new VM when cloud-init fails", async () => {
-  const { error, calls } = await runCreateFailing({}, [
+  const { error, calls } = await runCreateFailing({}, {
     ...createOk,
-    http500("bad sshkeys"),
-    ...deleteOk,
-  ]);
+    [CLOUD_INIT]: refused("bad sshkeys"),
+    ...destroyOk,
+  });
   assertStringIncludes(error.message, "Failed to configure cloud-init");
   assertStringIncludes(error.message, "VM 300 was removed again");
-  assertStringIncludes(calls[3].args.join(" "), "-X DELETE");
+  assertEquals(calls[3].method, "DELETE");
+  assertEquals(calls.length, 5);
 });
 
 Deno.test("createFromImage says so when the half-built VM cannot be removed", async () => {
-  const { error } = await runCreateFailing({}, [
+  const { error, calls } = await runCreateFailing({}, {
     ...createOk,
-    http500("bad sshkeys"),
-    http500("VM is locked"), // DELETE refused
-  ]);
+    [CLOUD_INIT]: refused("bad sshkeys"),
+    [DESTROY]: refused("VM is locked"),
+  });
   assertStringIncludes(error.message, "Failed to configure cloud-init");
   assertStringIncludes(error.message, "could not be removed");
   assertStringIncludes(error.message, "VM is locked");
   assertStringIncludes(error.message, "delete it before re-running");
+  assertEquals(calls.length, 4);
 });
 
 Deno.test("createFromImage does not remove anything when the create itself fails", async () => {
-  const { error, calls } = await runCreateFailing({}, [
-    httpOutput(200, { data: "UPID:pve:00000001:qmcreate:" }),
-    httpOutput(200, { data: { status: "stopped", exitstatus: "ERROR" } }),
-  ]);
+  const { error, calls } = await runCreateFailing({}, {
+    [CREATE]: { data: CREATE_UPID },
+    ...taskEnds(CREATE_UPID, "ERROR"),
+  });
   assertStringIncludes(error.message, "VM creation failed");
   assertEquals(calls.length, 2);
 });

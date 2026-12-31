@@ -10,6 +10,13 @@ import {
   withMockedCommand,
 } from "jsr:@systeminit/swamp-testing@0.20260604.20";
 import { typedTestContext } from "./lib/test_context.ts";
+import {
+  FailedAnswer,
+  InTurnThenRepeatLast,
+  type RouteKey,
+  router,
+  type Seen,
+} from "./lib/test_router.ts";
 import * as vmModule from "./proxmox_vm.ts";
 import { model } from "./proxmox_vm.ts";
 import * as extras from "./proxmox_vm_extras.ts";
@@ -33,59 +40,6 @@ const globalArgs = {
   tokenId: TOKEN_ID,
   tokenSecret: TOKEN_SECRET,
 };
-
-function httpOutput(status: number, body: unknown) {
-  return {
-    stdout: `HTTP/1.1 ${status} OK\r\n\r\n${JSON.stringify(body)}`,
-    code: 0,
-  };
-}
-
-interface Seen {
-  method: string;
-  url: string;
-  headers: string;
-}
-
-/** A route's answer that is not HTTP 200: an HTTP status, or a curl exit code. */
-class Broken {
-  constructor(readonly at: { status: number } | { curl: number }) {}
-}
-
-function answer(body: unknown) {
-  if (!(body instanceof Broken)) return httpOutput(200, body);
-  return "curl" in body.at
-    ? { stdout: "", stderr: "no connection", code: body.at.curl }
-    : httpOutput(body.at.status, {});
-}
-
-/** Route curl calls by "METHOD path-suffix"; a route may hold a list (one body per call). */
-function router(routes: Record<string, unknown>) {
-  const seen: Seen[] = [];
-  const queues = new Map<string, unknown[]>();
-  const handler = (_cmd: string, args: string[]) => {
-    const method = args[args.indexOf("-X") + 1];
-    const url = args[args.length - 1];
-    const k = args.indexOf("-K");
-    seen.push({
-      method,
-      url,
-      headers: k === -1 ? "" : Deno.readTextFileSync(args[k + 1]),
-    });
-    for (const [key, body] of Object.entries(routes)) {
-      const [m, suffix] = key.split(" ");
-      if (m !== method || !url.endsWith(suffix)) continue;
-      if (!Array.isArray(body)) return answer(body);
-      if (!queues.has(key)) queues.set(key, [...body]);
-      const q = queues.get(key)!;
-      return answer(q.length > 1 ? q.shift() : q[0]);
-    }
-    return httpOutput(404, {
-      errors: { path: `no route for ${method} ${url}` },
-    });
-  };
-  return { seen, handler };
-}
 
 function assertTokenOnly(seen: Seen[]) {
   assert(seen.length > 0);
@@ -211,24 +165,30 @@ Deno.test("a token without the guest agent privilege: start goes on with no IP, 
     "GET /nodes/pve/qemu": {
       data: [{ vmid: 300, name: "my-vm", status: "running" }],
     },
-    "GET /nodes/pve/qemu/300/agent/network-get-interfaces": new Broken({
+    "GET /nodes/pve/qemu/300/agent/network-get-interfaces": new FailedAnswer({
       status: 403,
     }),
   };
-  // The refusal ends the wait at once, so a long waitSeconds costs nothing.
-  const args = { vmName: "my-vm", waitSeconds: 120, pollInterval: 1 };
+  const args = { vmName: "my-vm", waitSeconds: 1, pollInterval: 1 };
 
   const free = testContext({ globalArgs });
+  const freeRouter = router(refused);
   await withMockedCommand(
-    router(refused).handler,
+    freeRouter.handler,
     () =>
       model.methods.start.execute({ ...args, requireIp: false }, free.context),
+  );
+  assertEquals(
+    freeRouter.seen.filter((s) =>
+      s.url.endsWith("/agent/network-get-interfaces")
+    ).length,
+    1,
   );
   const record = free.getWrittenResources()[0].data;
   assertEquals(record.ip, null);
   const logs = String(record.logs);
   assertStringIncludes(logs, "No guest agent IP, continuing");
-  assertFalse(logs.includes("after 120s"), logs);
+  assertFalse(logs.includes("after 1s"), logs);
 
   const strict = testContext({ globalArgs });
   await assertRejects(
@@ -337,7 +297,7 @@ function templateDelete(...exits: string[]) {
     "GET /nodes/pve/qemu": { data: [TPL] },
     "GET /nodes/pve/qemu/9200/config": { data: CONFIG },
     "DELETE /nodes/pve/qemu/9200": { data: UPID },
-    [TASK]: exits.map(ends),
+    [TASK]: new InTurnThenRepeatLast(...exits.map(ends)),
   });
 }
 
@@ -349,7 +309,7 @@ async function waitingDelete(routes: Record<string, unknown> = {}) {
     "GET /nodes/pve/qemu": { data: [TPL] },
     "GET /nodes/pve/qemu/9200/config": { data: CONFIG },
     "DELETE /nodes/pve/qemu/9200": { data: UPID },
-    [TASK]: [ends(LINKED), ends("OK")],
+    [TASK]: new InTurnThenRepeatLast(ends(LINKED), ends("OK")),
     [FREE]: { data: "9200" },
     ...routes,
   });
@@ -399,7 +359,9 @@ Deno.test("delete does not try again when the vmid is no longer that template", 
     ]
   ) {
     const r = await waitingDelete({
-      "GET /nodes/pve/qemu": [{ data: [TPL] }, { data: after }],
+      "GET /nodes/pve/qemu": new InTurnThenRepeatLast({ data: [TPL] }, {
+        data: after,
+      }),
     });
     assertStringIncludes(r.error, 'no longer the same template "tpl"');
     assertEquals([r.deletes, r.status], [1, undefined]);
@@ -415,7 +377,10 @@ Deno.test("delete does not delete a template that was rebuilt with the same numb
     ]
   ) {
     const r = await waitingDelete({
-      "GET /nodes/pve/qemu/9200/config": [{ data: CONFIG }, { data: rebuilt }],
+      "GET /nodes/pve/qemu/9200/config": new InTurnThenRepeatLast(
+        { data: CONFIG },
+        { data: rebuilt },
+      ),
     });
     assertStringIncludes(r.error, 'no longer the same template "tpl"');
     assertEquals([r.deletes, r.status], [1, undefined]);
@@ -434,36 +399,45 @@ Deno.test("delete does not wait for a template that it could not know again", as
 
 Deno.test("delete succeeds when someone else deletes the template during the wait", async () => {
   const r = await waitingDelete({
-    "GET /nodes/pve/qemu": [{ data: [TPL] }, { data: [] }],
+    "GET /nodes/pve/qemu": new InTurnThenRepeatLast({ data: [TPL] }, {
+      data: [],
+    }),
   });
   assertEquals(r, { error: "", deletes: 1, status: "deleted" });
 });
 
 Deno.test("delete does not call a template gone that only left the VM list", async () => {
   // On another node, or hidden from the token: Proxmox says HTTP 400, in use.
-  const inUse = new Broken({ status: 400 });
+  const inUse = new FailedAnswer({ status: 400 });
   const list = "GET /nodes/pve/qemu";
+  const goneOnThird = new InTurnThenRepeatLast({ data: [TPL] }, {
+    data: [TPL],
+  }, { data: [] });
   const cases: Array<[Record<string, unknown>, string, number]> = [
-    [{ [list]: [{ data: [TPL] }, { data: [] }] }, "free in the cluster", 1],
+    [
+      { [list]: new InTurnThenRepeatLast({ data: [TPL] }, { data: [] }) },
+      "free in the cluster",
+      1,
+    ],
     // The token loses its right between the list and the next call.
     [
       {
-        [list]: [{ data: [TPL] }, { data: [TPL] }, { data: [] }],
-        "GET /nodes/pve/qemu/9200/config": [
+        [list]: goneOnThird,
+        "GET /nodes/pve/qemu/9200/config": new InTurnThenRepeatLast(
           { data: CONFIG },
-          new Broken({ status: 403 }),
-        ],
+          new FailedAnswer({ status: 403 }),
+        ),
       },
       "HTTP 403",
       1,
     ],
     [
       {
-        [list]: [{ data: [TPL] }, { data: [TPL] }, { data: [] }],
-        "DELETE /nodes/pve/qemu/9200": [
+        [list]: goneOnThird,
+        "DELETE /nodes/pve/qemu/9200": new InTurnThenRepeatLast(
           { data: UPID },
-          new Broken({ status: 403 }),
-        ],
+          new FailedAnswer({ status: 403 }),
+        ),
       },
       "HTTP 403",
       2,
@@ -481,20 +455,31 @@ Deno.test("delete does not call a template gone that only left the VM list", asy
 
 Deno.test("delete succeeds when the template disappears between two calls", async () => {
   const list = "GET /nodes/pve/qemu";
-  const lists = [{ data: [TPL] }, { data: [TPL] }, { data: [] }];
-  const missing = new Broken({ status: 500 });
+  const lists = new InTurnThenRepeatLast({ data: [TPL] }, { data: [TPL] }, {
+    data: [],
+  });
+  const missing = new FailedAnswer({ status: 500 });
   const cases: Array<[Record<string, unknown>, number]> = [
     [{
       [list]: lists,
-      "GET /nodes/pve/qemu/9200/config": [{ data: CONFIG }, missing],
+      "GET /nodes/pve/qemu/9200/config": new InTurnThenRepeatLast(
+        { data: CONFIG },
+        missing,
+      ),
     }, 1],
     [{
       [list]: lists,
-      "DELETE /nodes/pve/qemu/9200": [{ data: UPID }, missing],
+      "DELETE /nodes/pve/qemu/9200": new InTurnThenRepeatLast(
+        { data: UPID },
+        missing,
+      ),
     }, 2],
     [{
       [list]: lists,
-      [TASK]: [ends(LINKED), ends("Configuration file does not exist")],
+      [TASK]: new InTurnThenRepeatLast(
+        ends(LINKED),
+        ends("Configuration file does not exist"),
+      ),
     }, 2],
   ];
   for (const [routes, deletes] of cases) {
@@ -511,31 +496,50 @@ Deno.test("delete succeeds when the template disappears between two calls", asyn
 });
 
 Deno.test("delete goes on waiting after calls that get no answer", async () => {
-  const down = new Broken({ curl: 7 });
-  const proxy = new Broken({ status: 595 });
+  const down = new FailedAnswer({ curlExitCode: 7 });
+  const proxy = new FailedAnswer({ status: 595 });
   const cases: Array<[Record<string, unknown>, number]> = [
     [
       {
-        "GET /nodes/pve/qemu": [{ data: [TPL] }, down, proxy, { data: [TPL] }],
+        "GET /nodes/pve/qemu": new InTurnThenRepeatLast(
+          { data: [TPL] },
+          down,
+          proxy,
+          { data: [TPL] },
+        ),
       },
       2,
     ],
     [{
-      "GET /nodes/pve/qemu/9200/config": [{ data: CONFIG }, down, {
-        data: CONFIG,
-      }],
+      "GET /nodes/pve/qemu/9200/config": new InTurnThenRepeatLast(
+        { data: CONFIG },
+        down,
+        { data: CONFIG },
+      ),
     }, 2],
     // The poll of the running task: no second delete.
-    [{ [TASK]: [ends(LINKED), proxy, down, ends("OK")] }, 2],
+    [{
+      [TASK]: new InTurnThenRepeatLast(ends(LINKED), proxy, down, ends("OK")),
+    }, 2],
     // The delete itself: it did not arrive, so there is one more.
-    [
-      { "DELETE /nodes/pve/qemu/9200": [{ data: UPID }, down, { data: UPID }] },
-      3,
-    ],
+    [{
+      "DELETE /nodes/pve/qemu/9200": new InTurnThenRepeatLast(
+        { data: UPID },
+        down,
+        { data: UPID },
+      ),
+    }, 3],
     // It did arrive, and only the answer was lost: the template is gone.
     [{
-      "DELETE /nodes/pve/qemu/9200": [{ data: UPID }, down],
-      "GET /nodes/pve/qemu": [{ data: [TPL] }, { data: [TPL] }, { data: [] }],
+      "DELETE /nodes/pve/qemu/9200": new InTurnThenRepeatLast(
+        { data: UPID },
+        down,
+      ),
+      "GET /nodes/pve/qemu": new InTurnThenRepeatLast(
+        { data: [TPL] },
+        { data: [TPL] },
+        { data: [] },
+      ),
     }, 2],
   ];
   for (const [routes, deletes] of cases) {
@@ -548,21 +552,25 @@ Deno.test("delete goes on waiting after calls that get no answer", async () => {
 });
 
 Deno.test("delete does not repeat a call that got a real error", async () => {
-  for (const at of [{ status: 403 }, { status: 500 }, { curl: 60 }]) {
+  for (const at of [{ status: 403 }, { status: 500 }, { curlExitCode: 60 }]) {
     const r = await waitingDelete({
-      "GET /nodes/pve/qemu": [{ data: [TPL] }, new Broken(at), { data: [TPL] }],
+      "GET /nodes/pve/qemu": new InTurnThenRepeatLast(
+        { data: [TPL] },
+        new FailedAnswer(at),
+        { data: [TPL] },
+      ),
     });
     // The third answer is good: only a repeated call would reach it.
-    assertStringIncludes(r.error, "curl" in at ? "code 60" : "HTTP");
+    assertStringIncludes(r.error, "curlExitCode" in at ? "code 60" : "HTTP");
     assertEquals([r.deletes, r.status], [1, undefined]);
   }
 });
 
 Deno.test("delete stops at an outage before or after the wait", async () => {
-  const down = new Broken({ curl: 7 });
+  const down = new FailedAnswer({ curlExitCode: 7 });
   const list = "GET /nodes/pve/qemu";
   const cases: Array<[Record<string, unknown>, string, number]> = [
-    [{ [list]: [{ data: [TPL] }, down] }, "code 7", 1], // down repeats as the last answer
+    [{ [list]: new InTurnThenRepeatLast({ data: [TPL] }, down) }, "code 7", 1],
     [{ [list]: down }, "code 7", 0],
     [{ "DELETE /nodes/pve/qemu/9200": down }, "code 7", 1],
     [{ [TASK]: down }, "code 7", 1],
@@ -962,7 +970,10 @@ Deno.test("@dmc/proxmox/vm has shutdown", () => {
 
 Deno.test("shutdown asks for a clean shutdown with no force stop, waits, and checks the VM is stopped", async () => {
   const r = await runVm("shutdown", {
-    "GET /nodes/pve/qemu": [buildVm("running"), buildVm("stopped")],
+    "GET /nodes/pve/qemu": new InTurnThenRepeatLast(
+      buildVm("running"),
+      buildVm("stopped"),
+    ),
     "POST /nodes/pve/qemu/9100/status/shutdown": { data: SHUTDOWN_UPID },
     ...shutdownTask("OK"),
   }, { vmName: "runner-template", timeoutSeconds: 120 });
@@ -1030,41 +1041,12 @@ const tplVm = (status: string) => ({
   data: [{ vmid: 9200, name: "runner-template-9200", status }],
 });
 
-/**
- * Route curl calls by "METHOD suffix"; each value is a list of
- * [status, body] answers, the last one repeated.
- */
-function statusRouter(routes: Record<string, [number, unknown][]>) {
-  const seen: Seen[] = [];
-  const queues = new Map<string, [number, unknown][]>();
-  const handler = (_cmd: string, args: string[]) => {
-    const method = args[args.indexOf("-X") + 1];
-    const url = args[args.length - 1];
-    const k = args.indexOf("-K");
-    seen.push({
-      method,
-      url,
-      headers: k === -1 ? "" : Deno.readTextFileSync(args[k + 1]),
-    });
-    for (const [key, answers] of Object.entries(routes)) {
-      const [m, suffix] = key.split(" ");
-      if (m !== method || !url.endsWith(suffix)) continue;
-      if (!queues.has(key)) queues.set(key, [...answers]);
-      const q = queues.get(key)!;
-      const [status, body] = q.length > 1 ? q.shift()! : q[0];
-      return httpOutput(status, body);
-    }
-    return httpOutput(404, { errors: { path: `no route ${method} ${url}` } });
-  };
-  return { seen, handler };
-}
-
 async function runHostKey(
-  routes: Record<string, [number, unknown][]>,
+  routes: Record<RouteKey, unknown>,
   input: Record<string, unknown> = {},
 ) {
   const { context, getWrittenResources } = testContext({ globalArgs });
-  const r = statusRouter(routes);
+  const r = router(routes);
   const args = model.methods.readHostKey.arguments.parse({
     vmName: "runner-template-9200",
     waitSeconds: 0,
@@ -1128,10 +1110,10 @@ Deno.test("parseHostKey refuses two lines, other key types, a bad blob and contr
 
 Deno.test("readHostKey reads only the ed25519 host key through the agent and records it with its fingerprint", async () => {
   const r = await runHostKey({
-    "GET /nodes/pve/qemu": [[200, tplVm("running")]],
-    [`GET ${FILE_READ}`]: [[200, {
+    "GET /nodes/pve/qemu": tplVm("running"),
+    [`GET ${FILE_READ}`]: {
       data: { content: `${FIXTURE_KEY} root@fixture\n`, "bytes-read": 98 },
-    }]],
+    },
   });
   assertEquals(r.error, null);
   assertTokenOnly(r.seen);
@@ -1145,17 +1127,25 @@ Deno.test("readHostKey reads only the ed25519 host key through the agent and rec
   assertEquals(data.fingerprint, FIXTURE_FP);
 });
 
-Deno.test("readHostKey retries agent errors until the key can be read", async () => {
+Deno.test("readHostKey retries agent errors, gateway errors and an empty answer until the key can be read", async () => {
   const r = await runHostKey({
-    "GET /nodes/pve/qemu": [[200, tplVm("running")]],
-    [`GET ${FILE_READ}`]: [
-      [500, { message: "failed to open file: Permission denied" }],
-      [500, { message: "QEMU guest agent is not running" }],
-      [200, { data: { content: `${FIXTURE_KEY}\n` } }],
-    ],
-  }, { waitSeconds: 5, pollInterval: 1 });
+    "GET /nodes/pve/qemu": tplVm("running"),
+    [`GET ${FILE_READ}`]: new InTurnThenRepeatLast(
+      new FailedAnswer({
+        status: 500,
+        body: { message: "failed to open file: Permission denied" },
+      }),
+      new FailedAnswer({
+        status: 500,
+        body: { message: "QEMU guest agent is not running" },
+      }),
+      new FailedAnswer({ status: 503 }),
+      { data: {} },
+      { data: { content: `${FIXTURE_KEY}\n` } },
+    ),
+  }, { waitSeconds: 10, pollInterval: 1 });
   assertEquals(r.error, null);
-  assertEquals(r.seen.filter((s) => s.url.includes("file-read")).length, 3);
+  assertEquals(r.seen.filter((s) => s.url.includes("file-read")).length, 5);
   assertEquals(
     (r.written[0].data as Record<string, unknown>).fingerprint,
     FIXTURE_FP,
@@ -1163,29 +1153,35 @@ Deno.test("readHostKey retries agent errors until the key can be read", async ()
 });
 
 Deno.test("readHostKey fails with no data on a refused token, a bad key, truncation, a stopped VM or a timeout", async () => {
-  const cases: [Record<string, [number, unknown][]>, string][] = [
+  const cases: [Record<RouteKey, unknown>, string][] = [
     [{
-      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
-      [`GET ${FILE_READ}`]: [[403, { message: "Permission check failed" }]],
+      "GET /nodes/pve/qemu": tplVm("running"),
+      [`GET ${FILE_READ}`]: new FailedAnswer({
+        status: 403,
+        body: { message: "Permission check failed" },
+      }),
     }, "HTTP 403"],
     [{
-      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
-      [`GET ${FILE_READ}`]: [[200, {
+      "GET /nodes/pve/qemu": tplVm("running"),
+      [`GET ${FILE_READ}`]: {
         data: { content: `${FIXTURE_KEY}\n${FIXTURE_KEY}\n` },
-      }]],
+      },
     }, "exactly one line"],
     [{
-      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
-      [`GET ${FILE_READ}`]: [[200, {
+      "GET /nodes/pve/qemu": tplVm("running"),
+      [`GET ${FILE_READ}`]: {
         data: { content: FIXTURE_KEY, truncated: true },
-      }]],
+      },
     }, "truncated"],
     [{
-      "GET /nodes/pve/qemu": [[200, tplVm("stopped")]],
+      "GET /nodes/pve/qemu": tplVm("stopped"),
     }, "is stopped"],
     [{
-      "GET /nodes/pve/qemu": [[200, tplVm("running")]],
-      [`GET ${FILE_READ}`]: [[500, { message: "agent not running" }]],
+      "GET /nodes/pve/qemu": tplVm("running"),
+      [`GET ${FILE_READ}`]: new FailedAnswer({
+        status: 500,
+        body: { message: "agent not running" },
+      }),
     }, "within 0s"],
   ];
   for (const [routes, msg] of cases) {

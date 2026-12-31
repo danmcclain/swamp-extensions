@@ -15,6 +15,7 @@ import {
   createMethodLogger,
   dropRemovedAuthArgs,
   getVmIpWithRetry,
+  httpStatus,
   NoAnswerError,
   nodePath,
   POOL_NAME_RE,
@@ -188,6 +189,8 @@ const ReadHostKeyArgs = z.object({
 
 /** The one file readHostKey reads. There is no path argument. */
 export const HOST_KEY_PATH = "/etc/ssh/ssh_host_ed25519_key.pub";
+
+class NoHostKeyContentError extends Error {}
 
 /** "ssh-ed25519 <base64 key blob>", with an optional comment after it. */
 const HOST_KEY_LINE_RE =
@@ -1637,7 +1640,9 @@ export const model = {
               throw new Error(`${HOST_KEY_PATH} was truncated`);
             }
             if (typeof data?.content !== "string") {
-              throw new Error(`no content for ${HOST_KEY_PATH}`);
+              throw new NoHostKeyContentError(
+                `no content for ${HOST_KEY_PATH}`,
+              );
             }
             // A key that the agent read but that fails the check is final:
             // no retry.
@@ -1665,8 +1670,8 @@ export const model = {
             // Retry only what a starting guest can cause: an agent error
             // (HTTP 5xx, e.g. not running yet, or the file not made or
             // labelled yet) or an empty answer. A refused token is final.
-            const retry = /failed: HTTP 5\d\d/.test(msg) ||
-              msg.startsWith("no content");
+            const retry = e instanceof NoHostKeyContentError ||
+              (httpStatus(e) ?? 0) >= 500;
             if (!retry) throw e;
             lastError = msg;
           }

@@ -105,8 +105,25 @@ export function pinnedCaCert(tls: TlsOptions | undefined): string | null {
  */
 export class NoAnswerError extends Error {}
 
-/** curl exit codes that mean Proxmox did not answer. */
-const NO_ANSWER_CURL: Record<number, string> = {
+export class HttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export class HttpNoAnswerError extends NoAnswerError {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export function httpStatus(e: unknown): number | undefined {
+  return e instanceof HttpError || e instanceof HttpNoAnswerError
+    ? e.status
+    : undefined;
+}
+
+const NO_ANSWER_CURL_EXIT_CODES: Record<number, string> = {
   6: "COULDNT_RESOLVE_HOST",
   7: "COULDNT_CONNECT",
   16: "HTTP2",
@@ -123,8 +140,8 @@ const NO_ANSWER_CURL: Record<number, string> = {
  *  cannot reach. A plain 500 is an answer: Proxmox uses it for real errors. */
 function httpError(status: number, message: string): Error {
   return [502, 503, 504].includes(status) || (status >= 595 && status <= 599)
-    ? new NoAnswerError(message)
-    : new Error(message);
+    ? new HttpNoAnswerError(status, message)
+    : new HttpError(status, message);
 }
 
 export interface CurlRequest {
@@ -182,7 +199,7 @@ async function runCurl(args: string[]) {
   if (code !== 0) {
     const errorText = new TextDecoder().decode(stderr);
     const message = `curl failed with code ${code}: ${errorText}`;
-    throw code in NO_ANSWER_CURL
+    throw code in NO_ANSWER_CURL_EXIT_CODES
       ? new NoAnswerError(message)
       : new Error(message);
   }

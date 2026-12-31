@@ -15,7 +15,12 @@ import {
   fetchWithCurl,
   getVmIpWithRetry,
   hasUnresolvedAuth,
+  HttpError,
+  HttpNoAnswerError,
+  httpStatus,
   isLoopbackOrLinkLocal,
+  NoAnswerError,
+  pveCall,
   resolveAuth,
   waitForTask,
 } from "./proxmox.ts";
@@ -472,6 +477,70 @@ Deno.test("getVmIpWithRetry throws at once on a transport error, with the cause"
     );
     assertEquals(calls, curlCalls, text);
   }
+});
+
+async function pveCallError(status: number): Promise<unknown> {
+  try {
+    await withMockedCommand(
+      () => httpOutput(status, { message: "agent says no" }),
+      () =>
+        pveCall(
+          { skipTlsVerify: true },
+          { tokenId: TOKEN_ID, tokenSecret: TOKEN_SECRET },
+          "GET",
+          "https://pve.test:8006/api2/json/version",
+          "Reading the version",
+        ),
+    );
+  } catch (e) {
+    return e;
+  }
+  throw new Error(`HTTP ${status} did not throw`);
+}
+
+Deno.test("pveCall throws an HttpError with the status for an answer that is not 2xx", async () => {
+  for (const status of [400, 403, 408, 500, 501]) {
+    const e = await pveCallError(status);
+    assert(e instanceof HttpError, `${status}`);
+    assertFalse(e instanceof NoAnswerError, `${status}`);
+    assertEquals(e.status, status);
+    assertEquals(httpStatus(e), status);
+    assertStringIncludes(
+      e.message,
+      `Reading the version failed: HTTP ${status} `,
+    );
+  }
+});
+
+Deno.test("pveCall throws a NoAnswerError with the status for a gateway or pveproxy status", async () => {
+  for (const status of [502, 503, 504, 595, 596, 599]) {
+    const e = await pveCallError(status);
+    assert(e instanceof NoAnswerError, `${status}`);
+    assert(e instanceof HttpNoAnswerError, `${status}`);
+    assertEquals(e.status, status);
+    assertEquals(httpStatus(e), status);
+    assertStringIncludes(
+      e.message,
+      `Reading the version failed: HTTP ${status} `,
+    );
+  }
+});
+
+Deno.test("httpStatus is undefined when no HTTP answer came", async () => {
+  assertEquals(httpStatus(new NoAnswerError("curl failed")), undefined);
+  assertEquals(httpStatus(new Error("HTTP 500")), undefined);
+  assertEquals(httpStatus("HTTP 500"), undefined);
+  const { calls } = await withMockedCommand(
+    [{ stdout: "", stderr: "Connection refused", code: 7 }],
+    async () => {
+      const e = await assertRejects(() =>
+        fetchWithCurl("https://pve.test:8006/api2/json/version", {})
+      );
+      assert(e instanceof NoAnswerError);
+      assertEquals(httpStatus(e), undefined);
+    },
+  );
+  assertEquals(calls.length, 1);
 });
 
 Deno.test("isLoopbackOrLinkLocal: only 127/8 and 169.254/16", () => {

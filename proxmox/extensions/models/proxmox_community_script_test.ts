@@ -341,14 +341,15 @@ Deno.test("safeUpdate rolls back and throws when the app is unhealthy after upda
   assertEquals(result?.healthyAfter, true);
 });
 
-/**
- * Run safeUpdate against a mocked node and record every remote command.
- * `broken` makes the app unhealthy after the update runs.
- */
 async function runSafeUpdate(
   args: { force: boolean; keepSnapshot: boolean; snapshot?: boolean },
-  broken: boolean,
+  problem:
+    | "none"
+    | "unhealthy-after-update"
+    | "transport-fails-on-update" = "none",
 ) {
+  const broken = problem === "unhealthy-after-update";
+  const transportFails = problem === "transport-fails-on-update";
   const { context, getWrittenResources } = createModelTestContext({
     globalArgs: {
       ...baseArgs,
@@ -368,7 +369,9 @@ async function runSafeUpdate(
           commands.push(c);
           if (c.includes("/usr/bin/update")) {
             updated = true;
-            return sshOut("Updated successfully!");
+            return transportFails
+              ? { stdout: "", code: 1 }
+              : sshOut("Updated successfully!");
           }
           if (c.includes("pct status")) return sshOut("status: running");
           if (c.includes("systemctl is-active")) {
@@ -391,7 +394,6 @@ async function runSafeUpdate(
 Deno.test("safeUpdate snapshot:false takes no snapshot, runs the update and keeps a healthy result", async () => {
   const { commands, error, result } = await runSafeUpdate(
     { force: false, keepSnapshot: true, snapshot: false },
-    false,
   );
   assertEquals(error, null);
   assertEquals(commands.some((c) => c.includes("pct snapshot")), false);
@@ -408,7 +410,6 @@ Deno.test("safeUpdate snapshot:false takes no snapshot, runs the update and keep
 Deno.test("safeUpdate snapshot:false ignores keepSnapshot:false (no delete command)", async () => {
   const { commands, error, result } = await runSafeUpdate(
     { force: false, keepSnapshot: false, snapshot: false },
-    false,
   );
   assertEquals(error, null);
   assertEquals(commands.some((c) => c.includes("pct delsnapshot")), false);
@@ -420,7 +421,7 @@ Deno.test("safeUpdate snapshot:false ignores keepSnapshot:false (no delete comma
 Deno.test("safeUpdate snapshot:false surfaces an unhealthy app as a failure without rollback", async () => {
   const { commands, error, result } = await runSafeUpdate(
     { force: false, keepSnapshot: true, snapshot: false },
-    true,
+    "unhealthy-after-update",
   );
   assertEquals(error instanceof Error, true);
   assertStringIncludes(error!.message, "update failed validation");
@@ -465,7 +466,6 @@ Deno.test("safeUpdate snapshot:true takes a snapshot and keeps it (explicit and 
   for (const snapshot of [true, undefined]) {
     const { commands, error, result } = await runSafeUpdate(
       { force: false, keepSnapshot: true, snapshot },
-      false,
     );
     assertEquals(error, null);
     assertEquals(commands.some((c) => c.includes("pct snapshot")), true);
@@ -479,7 +479,6 @@ Deno.test("safeUpdate snapshot:true takes a snapshot and keeps it (explicit and 
 Deno.test("safeUpdate snapshot:true with keepSnapshot:false deletes the snapshot", async () => {
   const { commands, result } = await runSafeUpdate(
     { force: false, keepSnapshot: false, snapshot: true },
-    false,
   );
   assertEquals(commands.some((c) => c.includes("pct snapshot")), true);
   assertEquals(commands.some((c) => c.includes("pct delsnapshot")), true);
@@ -490,12 +489,38 @@ Deno.test("safeUpdate snapshot:true with keepSnapshot:false deletes the snapshot
 Deno.test("safeUpdate snapshot:true rolls back on an unhealthy update", async () => {
   const { commands, error, result } = await runSafeUpdate(
     { force: false, keepSnapshot: true, snapshot: true },
-    true,
+    "unhealthy-after-update",
   );
   assertEquals(error instanceof Error, true);
   assertEquals(commands.some((c) => c.includes("pct rollback")), true);
   assertEquals(result?.outcome, "rolled-back");
   assertEquals(result?.snapshotTaken, true);
+});
+
+Deno.test("safeUpdate snapshot:true rolls back when the ssh transport fails during the update", async () => {
+  const { commands, error, result } = await runSafeUpdate(
+    { force: false, keepSnapshot: true, snapshot: true },
+    "transport-fails-on-update",
+  );
+  assertEquals(error instanceof Error, true);
+  assertEquals(commands.some((c) => c.includes("pct rollback")), true);
+  assertEquals(result?.outcome, "rolled-back");
+  assertEquals(result?.rolledBack, true);
+  assertStringIncludes(String(result?.logs), "will roll back");
+});
+
+Deno.test("safeUpdate snapshot:false does not roll back when the ssh transport fails during the update", async () => {
+  const { commands, error, result } = await runSafeUpdate(
+    { force: false, keepSnapshot: true, snapshot: false },
+    "transport-fails-on-update",
+  );
+  assertEquals(error instanceof Error, true);
+  assertStringIncludes(error!.message, "caller owns the snapshot and rollback");
+  assertEquals(commands.some((c) => c.includes("pct rollback")), false);
+  assertEquals(result?.outcome, "failed");
+  assertEquals(result?.rolledBack, false);
+  assertEquals(String(result?.logs).includes("will roll back"), false);
+  assertStringIncludes(String(result?.logs), "no snapshot to roll back");
 });
 
 Deno.test("discoverApp parses app defaults from the ct script and recognized vars from build.func", async () => {
@@ -1094,7 +1119,9 @@ async function runSshSafeUpdate(
           if (c.includes("SCRIPT-END")) {
             return sshOut(
               opts.script ??
-                scriptOut(`#!/bin/sh\nbash -c "$(curl -fsSL ${CT_URL})"`),
+                updateScriptProbeOutput(
+                  `#!/bin/sh\nbash -c "$(curl -fsSL ${CT_URL})"`,
+                ),
             );
           }
           if (c.includes("URLCHECK-END")) {
@@ -1751,8 +1778,7 @@ const CORE_UPDATE =
 const FORGEJO_CT =
   "https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/ct/forgejo.sh";
 
-/** updateScriptProbeShell's output for this script text. */
-function scriptOut(text: string): string {
+function updateScriptProbeOutput(text: string): string {
   return text.split("\n").map((l) => `L:${l}`).join("\n") + "\nSCRIPT-END";
 }
 
@@ -1760,7 +1786,7 @@ Deno.test("reach ssh: updateScriptUrls reads the URL of the legacy one-line help
   assertEquals(
     updateScriptUrls(
       "/usr/bin/update",
-      scriptOut(`#!/bin/sh\nbash -c "$(curl -fsSL ${CT_URL})"`),
+      updateScriptProbeOutput(`#!/bin/sh\nbash -c "$(curl -fsSL ${CT_URL})"`),
     ),
     { ok: true, urls: [CT_URL], skipped: [] },
   );
@@ -1769,7 +1795,10 @@ Deno.test("reach ssh: updateScriptUrls reads the URL of the legacy one-line help
 Deno.test("reach ssh: updateScriptUrls resolves the generated helper's URLs from its own exports", () => {
   // Not the bare base URLs of the export lines (no curl there), and not $_cs_helper.
   assertEquals(
-    updateScriptUrls("/usr/bin/update", scriptOut(GENERATED_HELPER)),
+    updateScriptUrls(
+      "/usr/bin/update",
+      updateScriptProbeOutput(GENERATED_HELPER),
+    ),
     { ok: true, urls: [CORE_UPDATE, FORGEJO_CT], skipped: [] },
   );
 });
@@ -1777,7 +1806,7 @@ Deno.test("reach ssh: updateScriptUrls resolves the generated helper's URLs from
 Deno.test("reach ssh: updateScriptUrls expands defaults, skips what it cannot resolve, and ignores comments", () => {
   const r = updateScriptUrls(
     "/u",
-    scriptOut([
+    updateScriptProbeOutput([
       "B=https://x.test/base",
       'curl -fsSL "${C:-https://x.test/default}/a.sh"',
       'curl -fsSL "${B:-https://x.test/default}/b.sh"',
@@ -1815,12 +1844,12 @@ Deno.test("reach ssh: updateScriptUrls fails closed on output it cannot trust", 
   assertStringIncludes(refusal("UNREADABLE\nSCRIPT-END"), "could not read");
   assertStringIncludes(refusal("TOOBIG\nSCRIPT-END"), "larger than");
   assertStringIncludes(
-    refusal(scriptOut("curl https://x.test/{a}.sh")),
+    refusal(updateScriptProbeOutput("curl https://x.test/{a}.sh")),
     "cannot fetch safely",
   );
   assertStringIncludes(
     refusal(
-      scriptOut(
+      updateScriptProbeOutput(
         Array.from({ length: 9 }, (_, i) => `curl https://x.test/${i}`).join(
           "\n",
         ),
@@ -1913,7 +1942,7 @@ Deno.test("reach ssh: updateNotRun finds a curl error or a removed-script line, 
   assertEquals(updateNotRun("fetching with curl: ok\n"), null);
 });
 
-Deno.test("reach ssh: the URL check reads and fetches real scripts in a real shell", async () => {
+Deno.test("reach ssh: the URL check reads and fetches real scripts in a real shell", async (t) => {
   const dir = await Deno.makeTempDir();
   try {
     // A fake curl on PATH: 404 for a URL with "gone" in it, 200 for the rest. It records each
@@ -1989,6 +2018,20 @@ Deno.test("reach ssh: the URL check reads and fetches real scripts in a real she
       refusal: null,
       fetched: ["https://x.test/a?b"],
     });
+    await t.step(
+      "urlFetchShell passes a URL with &, ; and # to curl as one unchanged argument",
+      async () => {
+        const punct = "https://x.test/a?b=1&c;d#e";
+        const punctLog = `${dir}/punct.log`;
+        await Deno.writeTextFile(punctLog, "");
+        const punctOut = await sh(urlFetchShell([punct]), punctLog);
+        assertEquals(
+          (await Deno.readTextFile(punctLog)).split("\n").filter(Boolean),
+          [punct],
+        );
+        assertEquals(updateUrlRefusal("bin", punctOut, [punct]), null);
+      },
+    );
     assertStringIncludes(
       (await check(`${dir}/star`)).refusal ?? "",
       "cannot fetch safely",
@@ -2029,7 +2072,7 @@ Deno.test("reach ssh: safeUpdate fetches the generated helper's resolved URLs be
     { force: false, keepSnapshot: true, snapshot: true },
     {
       globalArgs: sshArgs({ ...SSH_APP, nodeModel: NODE_MODEL }),
-      script: scriptOut(GENERATED_HELPER),
+      script: updateScriptProbeOutput(GENERATED_HELPER),
       urls: `URL 200 ${CORE_UPDATE}\nURL 200 ${FORGEJO_CT}\nURLCHECK-END`,
     },
   );

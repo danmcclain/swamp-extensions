@@ -1256,8 +1256,8 @@ interface AccessOutput {
 /**
  * Run one ensure-access method: read, plan, block on any problem, then (live) create what is
  * missing in order and verify the token's exact privileges on every path. Dry runs write nothing
- * to Proxmox. It changes an existing object only with `updateRoles` (it adds the missing
- * privileges to a role), and never removes one.
+ * to Proxmox. It adds missing guests and grants to what exists, adds missing privileges to an
+ * existing role only with `updateRoles`, and never removes anything.
  */
 async function ensureAccess(
   spec: AccessSpec,

@@ -131,9 +131,11 @@ const GlobalArgsSchema = z.object({
 
 type GlobalArgs = z.infer<typeof GlobalArgsSchema>;
 
-/** Global args with the container-management fields guaranteed present. `node` is
- *  set with reach pct, `ctHost` with reach ssh. */
-type ManageArgs = GlobalArgs & { ctid: number; service: string };
+type ManageCore = GlobalArgs & { ctid: number; service: string };
+
+type ManageArgs =
+  | (ManageCore & { reach: "pct"; node: string })
+  | (ManageCore & { reach: "ssh"; ctHost: string });
 
 function viaSsh(ga: GlobalArgs): boolean {
   return ga.reach === "ssh";
@@ -150,7 +152,7 @@ function missingManageArgs(ga: GlobalArgs): string[] {
 }
 
 function placeOf(ga: ManageArgs): string {
-  return (viaSsh(ga) ? ga.ctHost : ga.node) ?? "";
+  return ga.reach === "ssh" ? ga.ctHost : ga.node;
 }
 
 function requireManage(ga: GlobalArgs): ManageArgs {
@@ -289,11 +291,9 @@ async function nodeExec(
   command: string,
   timeoutSec: number,
 ): Promise<NodeResult> {
-  if (!ga.node) {
+  if (ga.reach === "ssh") {
     throw new Error(
-      viaSsh(ga)
-        ? "reach ssh never runs a command on the node; this step needs reach pct"
-        : "global arg node is not set",
+      "reach ssh never runs a command on the node; this step needs reach pct",
     );
   }
   return await sshExec(ga, "node", ga.node, repoDir, command, timeoutSec);
@@ -309,11 +309,11 @@ async function ctExec(
   argv: string,
   timeoutSec: number,
 ): Promise<NodeResult> {
-  if (viaSsh(ga)) {
+  if (ga.reach === "ssh") {
     return await sshExec(
       ga,
       "container",
-      ga.ctHost!,
+      ga.ctHost,
       repoDir,
       argv,
       timeoutSec,
@@ -527,7 +527,8 @@ async function readVersion(
   }
 }
 
-/** HTTP status of the health URL; null when unset, 0 when the probe fails. */
+const HTTP_PROBE_FAILED = 0;
+
 async function probeHttp(ga: GlobalArgs): Promise<number | null> {
   if (!ga.healthUrl) return null;
   try {
@@ -539,7 +540,7 @@ async function probeHttp(ga: GlobalArgs): Promise<number | null> {
     await res.body?.cancel();
     return res.status;
   } catch {
-    return 0;
+    return HTTP_PROBE_FAILED;
   }
 }
 
@@ -1264,9 +1265,6 @@ export function execFormatRefusal(bin: string, out: string): string | null {
 
 const UPDATE_URL_MAX = 8;
 const UPDATE_SCRIPT_MAX_BYTES = 65536;
-/** A URL the pre-update check may fetch: http(s), and URL characters only (no quote, space
- *  or `$`). It still holds `&`, `;` and `#`: it is safe only because urlFetchShell
- *  single-quotes it. */
 const LITERAL_URL = /^https?:\/\/[A-Za-z0-9._~:/?#@!&+,;=%-]+$/;
 
 /**
@@ -1511,11 +1509,6 @@ type NodeProbe =
   | { ok: true; res: NodeResult }
   | { ok: false; errors: string[] };
 
-/**
- * Run one read-only command for a check. Never throws: a missing global arg or
- * a failed ssh transport comes back as `ok: false` with an error that says what
- * failed and how to skip the check.
- */
 async function probe(
   ctx: CheckContext,
   missing: string[],
@@ -1548,12 +1541,10 @@ async function probe(
   }
 }
 
-/** Run one read-only command on the node for a check. */
 function probeNode(ctx: CheckContext, command: string): Promise<NodeProbe> {
   return probe(ctx, missingNodeArgs(ctx.globalArgs), nodeExec, command);
 }
 
-/** Run one read-only command in the container (reach ssh) for a check. */
 function probeCt(ctx: CheckContext, command: string): Promise<NodeProbe> {
   const missing = missingManageArgs(ctx.globalArgs).filter((a) =>
     a !== "service"
@@ -2055,7 +2046,7 @@ export const model = {
       }) => {
         const ga = requireManage(context.globalArgs);
         const repoDir = context.repoDir;
-        if (viaSsh(ga)) {
+        if (ga.reach === "ssh") {
           throw new Error(
             "install creates the container with pct on the node; it needs reach pct",
           );
@@ -2417,10 +2408,6 @@ export const model = {
           );
         }
 
-        // Run the update and validate health. Anything that throws in this
-        // region (transport failure, update timeout, probe error) must still
-        // funnel into the rollback path below — the snapshot exists, so we are
-        // obligated to restore it.
         let updateOutput = "";
         let updateRc = -1;
         let after: HealthResult = {
@@ -2492,7 +2479,11 @@ export const model = {
         } catch (err) {
           updateError = (err as Error).message;
           log(
-            `update/validation phase errored: ${updateError} — will roll back`,
+            `update/validation phase errored: ${updateError} — ${
+              snap !== null
+                ? "will roll back"
+                : "no snapshot to roll back (snapshot=false)"
+            }`,
           );
         }
 
