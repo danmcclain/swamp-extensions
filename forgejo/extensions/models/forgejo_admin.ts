@@ -1048,7 +1048,7 @@ export function parsePublicKey(text: string): { type: string; body: string } {
   }
   if (!(ACCEPTED_SSH_KEY_TYPES as readonly string[]).includes(m[1])) {
     throw new Error(
-      `publicKey type ${m[1]} is not accepted; use ${
+      `the publicKey type is not accepted; use ${
         ACCEPTED_SSH_KEY_TYPES.join(", ")
       }`,
     );

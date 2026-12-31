@@ -5,9 +5,14 @@ import {
   assertMatch,
   assertRejects,
   assertStringIncludes,
+  assertThrows,
 } from "jsr:@std/assert@1";
 import { createModelTestContext } from "jsr:@systeminit/swamp-testing@0.20260604.20";
-import { ALLOWED_TOKEN_SCOPES, model } from "./forgejo_admin.ts";
+import {
+  ALLOWED_TOKEN_SCOPES,
+  model,
+  parsePublicKey,
+} from "./forgejo_admin.ts";
 import type { Fetcher } from "./lib/forgejo.ts";
 
 const ADMIN_TOKEN = "a".repeat(40);
@@ -1154,6 +1159,18 @@ Deno.test("ensureUserKey refuses private keys, RSA and bad text without echoing 
     assertFalse(err.message.includes("b3BlbnNzaC1rZXk"));
   }
   assertEquals(fj.calls, []);
+});
+
+Deno.test("parsePublicKey does not echo a type that it does not accept", () => {
+  for (const type of ["ssh-rsa", "my-secret-text.1234", "a".repeat(200)]) {
+    const err = assertThrows(
+      () => parsePublicKey(`${type} AAAAC3NzaC1lZDI1NTE5 comment`),
+      Error,
+      "the publicKey type is not accepted",
+    );
+    assertFalse(err.message.includes(type));
+    assertFalse(err.message.includes("AAAAC3NzaC1lZDI1NTE5"));
+  }
 });
 
 Deno.test("ensureUserKey refuses an admin account", async () => {
