@@ -262,7 +262,6 @@ export async function getTokenUser(
   return ApiUser.parse(a.body);
 }
 
-/** 64 characters, one for each value of the 6 bits that generatePassword takes. */
 export const PASSWORD_ALPHABET =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

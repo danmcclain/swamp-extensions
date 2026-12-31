@@ -196,10 +196,12 @@ Deno.test("logTail keeps the last lines without escapes or control characters", 
   assertEquals(logTail(text, 0), []);
 });
 
-/** True when the text holds 8 or more characters of the secret in sequence. */
-function holdsPartOf(text: string, secret: string): boolean {
-  for (let i = 0; i + 8 <= secret.length; i++) {
-    if (text.includes(secret.slice(i, i + 8))) return true;
+/** The shortest secret that redact() removes. */
+const MIN_SECRET_CHARS = 8;
+
+function holdsMinLengthPieceOf(text: string, secret: string): boolean {
+  for (let i = 0; i + MIN_SECRET_CHARS <= secret.length; i++) {
+    if (text.includes(secret.slice(i, i + MIN_SECRET_CHARS))) return true;
   }
   return false;
 }
@@ -208,7 +210,7 @@ Deno.test("logTail removes a secret that the 300-character cut would split", () 
   const secret = "0123456789abcdef0123456789abcdef01234567";
   const t = logTail("x".repeat(280) + secret + " end\n", 1, [secret]);
   assertEquals(t.length, 1);
-  assertFalse(holdsPartOf(t[0], secret));
+  assertFalse(holdsMinLengthPieceOf(t[0], secret));
   assertStringIncludes(t[0], "[REDACTED]");
 });
 
@@ -677,7 +679,7 @@ Deno.test("waitRun keeps no part of the token when the line cut splits it", asyn
     Error,
   );
   const stored = JSON.stringify(getWrittenResources()[0].data);
-  assertFalse(holdsPartOf(stored, TOKEN));
+  assertFalse(holdsMinLengthPieceOf(stored, TOKEN));
   assertStringIncludes(stored, "[REDACTED]");
 });
 
