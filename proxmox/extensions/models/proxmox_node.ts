@@ -1130,9 +1130,9 @@ function planAccess(
     if (!info) {
       return grantStep("role", grant.names.role, grant.role, false, grant);
     }
-    // Also reached by a blocked run (extra privileges, or missing ones without
-    // updateRoles): its record then shows a planned updateRole that never runs.
-    if (!isExactSet(info.privs, grant.privileges)) {
+    const updatable = spec.updateRoles && !info.special &&
+      info.privs.every((p) => grant.privileges.includes(p));
+    if (updatable && !isExactSet(info.privs, grant.privileges)) {
       return grantStep("roleUpdate", "updateRole", grant.role, false, grant);
     }
     return grantStep("role", grant.names.role, grant.role, true, grant);

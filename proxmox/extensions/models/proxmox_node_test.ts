@@ -2757,7 +2757,20 @@ Deno.test("ensureTokenAccess blocks on a pool role that is missing a privilege, 
     "role WorkPool is missing privileges: VM.GuestAgent.Audit (updateRoles: true adds them)",
   );
   assertEquals(writesOf(r.seen), []);
+  assertBlockedRoleRecord(r.written);
 });
+
+/** A blocked run records the existing role as present, not an updateRole that it cannot run. */
+function assertBlockedRoleRecord(
+  written: Array<{ specName: string; data: unknown }>,
+) {
+  const rec = writtenData(written, "tokenAccess");
+  assertEquals(rec.status, "blocked");
+  assertEquals(
+    rec.actions.filter((a) => a.target === "WorkPool"),
+    [{ action: "createRole", target: "WorkPool", state: "present" }],
+  );
+}
 
 Deno.test("ensureTokenAccess with updateRoles plans the role update in a dry run and writes nothing", async () => {
   const r = await ensure(
@@ -2821,6 +2834,7 @@ Deno.test("ensureTokenAccess with updateRoles still blocks on a role with extra 
     "role WorkPool has extra privileges: VM.Config.Disk",
   );
   assertEquals(writesOf(r.seen), []);
+  assertBlockedRoleRecord(r.written);
 });
 
 Deno.test("ensureTokenAccess needs Permissions.Modify on the storage and bridge paths", async () => {
