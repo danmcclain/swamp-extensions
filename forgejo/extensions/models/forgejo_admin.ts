@@ -1534,7 +1534,7 @@ async function ensureBranchProtection(
       );
     }
     if (
-      checks === undefined && have &&
+      checks === KEEP_CHECKS && have &&
       (after.enable_status_check !== have.enable_status_check ||
         !sameSet(after.status_check_contexts, have.status_check_contexts ?? []))
     ) {

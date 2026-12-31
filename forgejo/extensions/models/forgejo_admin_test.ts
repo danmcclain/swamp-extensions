@@ -80,6 +80,7 @@ class FakeForgejo {
   faults = {
     dropMergeAllowlist: false,
     dropApprovalsAllowlist: false,
+    clearStatusChecks: false,
     ignoreRestricted: false,
     otherTokensAnswerAs: undefined as string | undefined,
   };
@@ -261,6 +262,10 @@ class FakeForgejo {
         if (this.faults.dropMergeAllowlist) r.merge_whitelist_usernames = [];
         if (this.faults.dropApprovalsAllowlist) {
           r.approvals_whitelist_username = [];
+        }
+        if (this.faults.clearStatusChecks) {
+          r.enable_status_check = false;
+          r.status_check_contexts = [];
         }
         if (r.enable_push === false) r.enable_push_whitelist = false;
         return r;
@@ -1488,6 +1493,23 @@ Deno.test("ensureBranchProtection fails when Forgejo drops approvals allowlist u
       ),
     Error,
     "approvalsAllowlist still differ",
+  );
+  assertEquals(getWrittenResources(), []);
+});
+
+Deno.test("ensureBranchProtection fails when a write changes status checks it keeps", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRepo(fj, "dmc", "my-app");
+  existingRule(fj, "my-app", { enable_push: true });
+  fj.faults.clearStatusChecks = true;
+  await assertRejects(
+    () =>
+      model.methods.ensureBranchProtection.execute(
+        { ...protArgs, repos: ["my-app"], dryRun: false, _fetch: fj.fetcher },
+        context,
+      ),
+    Error,
+    "the status checks changed",
   );
   assertEquals(getWrittenResources(), []);
 });
