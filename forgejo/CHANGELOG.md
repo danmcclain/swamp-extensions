@@ -11,6 +11,18 @@ published before the monorepo, or from a squashed branch).
 
 ## 2026.12.30.1 (2026-12-30)
 
+Three fixes:
+
+- `waitRun` (repo type): the failed-job log lines did not always hide the token.
+  The token was removed after each line was cut to 300 characters, so a token
+  that the cut split could stay in part in the stored data. Now the token is
+  removed before the cut.
+- Admin type: the methods and the `token-is-admin` check now also block when the
+  token's user is not active or has `prohibit_login` set. Before, only a user
+  that is not a site administrator was blocked.
+- `ensureUserKey` (admin type): the error for a key type that is not accepted no
+  longer repeats the type from the input. It only lists the accepted types.
+
 Clean-up of the code comments. Comments that only said again what the code says
 are removed. Where a comment made up for an unclear name, the name is clearer
 now and the comment is gone. Comments that did not match the code are correct
@@ -21,8 +33,8 @@ characters.
 The `waitRun` description and the README now say that `waitRun` also reads again
 after HTTP 429. The code did that before.
 
-No method, argument, resource or global argument changes. The behavior does not
-change.
+No method, argument, resource or global argument changes. Only the three fixes
+above change the behavior.
 
 ## 2026.12.22.2 (2026-12-29)
 
