@@ -13,6 +13,7 @@ import {
   buildHeaderConfig,
   dropRemovedAuthArgs,
   fetchWithCurl,
+  getVmIpWithRetry,
   hasUnresolvedAuth,
   isLoopbackOrLinkLocal,
   resolveAuth,
@@ -337,6 +338,140 @@ Deno.test("resolveAuth does not echo a malformed tokenId, which may be the secre
   );
   assertFalse(err.message.includes(TOKEN_SECRET));
   assertStringIncludes(err.message, "user@realm!tokenname");
+});
+
+const AGENT_CONN = { apiUrl: "https://pve.test:8006", node: "pve" };
+const AGENT_AUTH = { tokenId: TOKEN_ID, tokenSecret: TOKEN_SECRET };
+const AGENT_IP = httpOutput(200, {
+  data: {
+    result: [{
+      name: "eth0",
+      "ip-addresses": [{
+        "ip-address-type": "ipv4",
+        "ip-address": "192.0.2.40",
+      }],
+    }],
+  },
+});
+
+Deno.test("getVmIpWithRetry retries no answer and agent errors until it gets an IP", async () => {
+  const { result, calls } = await withMockedCommand(
+    [
+      { stdout: "", stderr: "Connection refused", code: 7 },
+      httpOutput(500, { message: "QEMU guest agent is not running" }),
+      AGENT_IP,
+    ],
+    () => getVmIpWithRetry(AGENT_CONN, AGENT_AUTH, 300, 5, 0.01),
+  );
+  assertEquals(result, "192.0.2.40");
+  assertEquals(calls.length, 3);
+});
+
+Deno.test("getVmIpWithRetry retries a broken HTTP/2 connection or stream", async () => {
+  const { result, calls } = await withMockedCommand(
+    [
+      {
+        stdout: "",
+        stderr: "HTTP/2 stream 1 was not closed cleanly",
+        code: 92,
+      },
+      { stdout: "", stderr: "Error in the HTTP2 framing layer", code: 16 },
+      AGENT_IP,
+    ],
+    () => getVmIpWithRetry(AGENT_CONN, AGENT_AUTH, 300, 5, 0.01),
+  );
+  assertEquals(result, "192.0.2.40");
+  assertEquals(calls.length, 3);
+});
+
+Deno.test("getVmIpWithRetry returns null when no IP arrives before the deadline", async () => {
+  const { result } = await withMockedCommand(
+    () => httpOutput(200, { data: { result: [] } }),
+    () => getVmIpWithRetry(AGENT_CONN, AGENT_AUTH, 300, 0.05, 0.01),
+  );
+  assertEquals(result, null);
+});
+
+Deno.test("getVmIpWithRetry retries a proxy that asks to wait (HTTP 408, 429)", async () => {
+  const causes: string[] = [];
+  const { result, calls } = await withMockedCommand(
+    [
+      httpOutput(429, { message: "Too Many Requests" }),
+      httpOutput(408, { message: "Request Timeout" }),
+      AGENT_IP,
+    ],
+    () =>
+      getVmIpWithRetry(
+        AGENT_CONN,
+        AGENT_AUTH,
+        300,
+        5,
+        0.01,
+        (c) => causes.push(c),
+      ),
+  );
+  assertEquals(result, "192.0.2.40");
+  assertEquals(calls.length, 3);
+  assertEquals(causes, []);
+});
+
+Deno.test("getVmIpWithRetry returns null at once on an HTTP 4xx and gives the cause", async () => {
+  const causes: string[] = [];
+  const { result, calls } = await withMockedCommand(
+    () => httpOutput(403, { message: "Permission check failed" }),
+    () =>
+      getVmIpWithRetry(
+        AGENT_CONN,
+        AGENT_AUTH,
+        300,
+        1,
+        0.01,
+        (c) => causes.push(c),
+      ),
+  );
+  assertEquals(result, null);
+  assertEquals(calls.length, 1);
+  assertEquals(causes.length, 1);
+  assertStringIncludes(causes[0], "HTTP 403");
+});
+
+Deno.test("getVmIpWithRetry throws at once on a transport error, with the cause", async () => {
+  const cases: Array<[() => Promise<unknown>, string, number]> = [
+    [
+      () =>
+        getVmIpWithRetry(
+          { ...AGENT_CONN, caCert: "oops" },
+          AGENT_AUTH,
+          300,
+          1,
+          0.01,
+        ),
+      "not a PEM certificate bundle",
+      0,
+    ],
+    [
+      () => getVmIpWithRetry(AGENT_CONN, AGENT_AUTH, 300, 1, 0.01),
+      "curl failed with code 60",
+      1,
+    ],
+  ];
+  const answers = [
+    { stdout: "", stderr: "unused", code: 0 },
+    { stdout: "", stderr: "SSL certificate problem", code: 60 },
+  ];
+  for (const [i, [run, text, curlCalls]] of cases.entries()) {
+    let calls = 0;
+    await assertRejects(
+      () =>
+        withMockedCommand(() => {
+          calls++;
+          return answers[i];
+        }, run),
+      Error,
+      text,
+    );
+    assertEquals(calls, curlCalls, text);
+  }
 });
 
 Deno.test("isLoopbackOrLinkLocal: only 127/8 and 169.254/16", () => {

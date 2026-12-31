@@ -731,7 +731,17 @@ export const model = {
         let ip: string | null = null;
         if (vm.status === "running") {
           log.info("VM is running, fetching IP from guest agent", {});
-          ip = await getVmIpWithRetry(g, auth, vm.vmid, 15, 3);
+          ip = await getVmIpWithRetry(
+            g,
+            auth,
+            vm.vmid,
+            15,
+            3,
+            (cause) =>
+              log.warn("The guest agent refused the IP request: {cause}", {
+                cause,
+              }),
+          );
           if (ip) log.info("Got IP {ip}", { ip });
           else log.warn("Could not get IP from guest agent", {});
         }
@@ -803,19 +813,32 @@ export const model = {
         log.info("Waiting for guest agent IP (up to {waitSeconds}s)", {
           waitSeconds,
         });
+        let refused: string | null = null;
         const ip = await getVmIpWithRetry(
           g,
           auth,
           vm.vmid,
           waitSeconds,
           pollInterval,
+          (cause) => {
+            refused = cause;
+            log.warn("The guest agent refused the IP request: {cause}", {
+              cause,
+            });
+          },
         );
         if (ip) {
           log.info("Got IP {ip}", { ip });
+        } else if (requireIp && refused) {
+          throw new Error(
+            `VM "${vmName}" (vmid ${vm.vmid}) is running, but Proxmox refused the guest agent IP request: ${refused}. For HTTP 403, check that the token has VM.GuestAgent.Audit.`,
+          );
         } else if (requireIp) {
           throw new Error(
             `VM "${vmName}" (vmid ${vm.vmid}) is running but guest agent did not return an IP within ${waitSeconds}s. Is qemu-guest-agent installed and agent enabled in VM config?`,
           );
+        } else if (refused) {
+          log.warn("No guest agent IP, continuing (requireIp=false)");
         } else {
           log.warn(
             "No guest agent IP after {waitSeconds}s, continuing (requireIp=false)",
@@ -1527,7 +1550,21 @@ export const model = {
         for (const rv of vms) {
           let ip: string | null = null;
           if (rv.status === "running") {
-            ip = await getVmIpWithRetry(g, auth, rv.vmid, 5, 2);
+            ip = await getVmIpWithRetry(
+              g,
+              auth,
+              rv.vmid,
+              5,
+              2,
+              (cause) =>
+                log.warn(
+                  "{vmid}: the guest agent refused the IP request: {cause}",
+                  {
+                    vmid: rv.vmid,
+                    cause,
+                  },
+                ),
+            );
           }
           const vmName = rv.name || `vm-${rv.vmid}`;
           log.info("{vmName} (vmid {vmid}) [{status}] ip={ip}", {

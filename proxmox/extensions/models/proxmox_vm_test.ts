@@ -206,6 +206,46 @@ Deno.test("start leaves a running VM alone", async () => {
   assertFalse(seen.some((s) => s.method === "POST"));
 });
 
+Deno.test("a token without the guest agent privilege: start goes on with no IP, or names the cause", async () => {
+  const refused = {
+    "GET /nodes/pve/qemu": {
+      data: [{ vmid: 300, name: "my-vm", status: "running" }],
+    },
+    "GET /nodes/pve/qemu/300/agent/network-get-interfaces": new Broken({
+      status: 403,
+    }),
+  };
+  // The refusal ends the wait at once, so a long waitSeconds costs nothing.
+  const args = { vmName: "my-vm", waitSeconds: 120, pollInterval: 1 };
+
+  const free = testContext({ globalArgs });
+  await withMockedCommand(
+    router(refused).handler,
+    () =>
+      model.methods.start.execute({ ...args, requireIp: false }, free.context),
+  );
+  const record = free.getWrittenResources()[0].data;
+  assertEquals(record.ip, null);
+  const logs = String(record.logs);
+  assertStringIncludes(logs, "No guest agent IP, continuing");
+  assertFalse(logs.includes("after 120s"), logs);
+
+  const strict = testContext({ globalArgs });
+  await assertRejects(
+    () =>
+      withMockedCommand(
+        router(refused).handler,
+        () =>
+          model.methods.start.execute(
+            { ...args, requireIp: true },
+            strict.context,
+          ),
+      ),
+    Error,
+    "refused the guest agent IP request: HTTP 403",
+  );
+});
+
 Deno.test("start fails when no IP arrives and requireIp is set", async () => {
   const { context, getWrittenResources } = testContext({
     globalArgs,

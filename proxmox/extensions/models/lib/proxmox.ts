@@ -109,12 +109,14 @@ export class NoAnswerError extends Error {}
 const NO_ANSWER_CURL: Record<number, string> = {
   6: "COULDNT_RESOLVE_HOST",
   7: "COULDNT_CONNECT",
+  16: "HTTP2",
   18: "PARTIAL_FILE",
   28: "OPERATION_TIMEDOUT",
   35: "SSL_CONNECT_ERROR",
   52: "GOT_NOTHING",
   55: "SEND_ERROR",
   56: "RECV_ERROR",
+  92: "HTTP2_STREAM",
 };
 
 /** Gateway errors, and pveproxy's own codes (595 to 599) for a node that it
@@ -433,9 +435,18 @@ export function pickGuestIpv4(interfaces: unknown): string | null {
   return null;
 }
 
+const RETRIED_CLIENT_STATUSES = [408, 429];
+
 /**
  * Ask the QEMU guest agent for the VM's IPv4, retrying until `waitSeconds`
  * elapse. Always makes at least one attempt. Returns null if none is found.
+ * Retries only what can pass: no answer from Proxmox, an agent error (HTTP
+ * 5xx, for example "QEMU guest agent is not running"), or a proxy that asks to
+ * wait (HTTP 408 or 429). Any other HTTP 4xx (for example a token without
+ * VM.GuestAgent.Audit) returns null
+ * at once and gives its cause to `onRefused`: the VM can still be used
+ * without its IP. A transport failure (a bad caCert, a failed certificate
+ * check) throws at once.
  */
 export async function getVmIpWithRetry(
   conn: { apiUrl: string; node: string } & TlsOptions,
@@ -443,6 +454,7 @@ export async function getVmIpWithRetry(
   vmid: number,
   waitSeconds = 120,
   pollInterval = 5,
+  onRefused?: (cause: string) => void,
 ): Promise<string | null> {
   const deadline = Date.now() + waitSeconds * 1000;
   const pollMs = pollInterval * 1000;
@@ -456,9 +468,17 @@ export async function getVmIpWithRetry(
         headers: authHeaders(auth),
         tls: tlsOptions(conn),
       });
-    } catch {
-      // Any curl failure, not only no answer: a bad caCert also retries.
-      response = null;
+    } catch (e) {
+      if (!(e instanceof NoAnswerError)) throw e;
+    }
+    if (
+      response && !response.ok && response.status < 500 &&
+      !RETRIED_CLIENT_STATUSES.includes(response.status)
+    ) {
+      onRefused?.(
+        `HTTP ${response.status} ${response.text().slice(0, 500)}`.trim(),
+      );
+      return null;
     }
     if (response?.ok) {
       let interfaces: unknown = null;

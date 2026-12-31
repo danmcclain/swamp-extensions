@@ -23,13 +23,19 @@ added, removed or renamed.
 - Node `listGuests` no longer reports a link-local address (`169.254.*`) as the
   IP of a VM or a CT. It now reports the next address, as vm `lookup` does.
 - The guest agent IP wait of vm `lookup`, `start` and `sync` now stops at once
-  on an error that a retry cannot fix: a `caCert` that is not PEM, a failed
-  certificate check, or a refused token (HTTP 4xx). The error gives the cause.
-  Before, the method tried again until `waitSeconds` were over, and then said
-  only that no IP came. No answer from Proxmox and guest agent errors (HTTP 5xx,
-  for example "QEMU guest agent is not running") still cause a retry. When the
-  agent gives no IP in time, `start` fails and `lookup` and `sync` record no IP,
-  as before.
+  on an error that a retry cannot fix. Before, the method tried again until
+  `waitSeconds` were over, and then said only that no IP came.
+  - A `caCert` that is not PEM, or a failed certificate check: the method fails
+    with the cause.
+  - A refused request (HTTP 4xx, for example a token without
+    `VM.GuestAgent.Audit`): the method logs the cause as a warning and records
+    no IP, as before. `start` with `requireIp: true` fails with the cause.
+
+  No answer from Proxmox and guest agent errors (HTTP 5xx, for example "QEMU
+  guest agent is not running") still cause a retry. A broken HTTP/2 connection
+  or stream (curl exit code 16 or 92, for example behind a proxy) counts as no
+  answer. When the agent gives no IP in time, `start` fails and `lookup` and
+  `sync` record no IP, as before.
 - When node `ensureSnapshotAccess` or `ensureTokenAccess` is blocked by a role
   that it must not change, its record no longer shows a planned `updateRole`. It
   shows the role as present, and the blockers give the reason. A planned
