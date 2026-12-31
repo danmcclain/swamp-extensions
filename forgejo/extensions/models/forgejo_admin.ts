@@ -49,7 +49,6 @@ interface TestHooks {
   _fetch?: Fetcher;
 }
 
-/** Token scopes ensureUserToken may give. A test keeps admin, `all` and public-only out. */
 export const ALLOWED_TOKEN_SCOPES = [
   "read:activitypub",
   "write:activitypub",
@@ -1288,7 +1287,6 @@ function activeChecks(p: ApiProtectionT | null): string[] {
 }
 
 const KEEP_CHECKS = "keep";
-/** The status checks to set; an empty list turns them off. */
 type WantedChecks = string[] | typeof KEEP_CHECKS;
 
 function protectionChanges(

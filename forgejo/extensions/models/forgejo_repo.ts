@@ -27,7 +27,6 @@ import {
   getTokenUser,
   hasUnresolvedConnection,
   redact,
-  removeSecrets,
   seg,
   SLUG_RE,
   USERNAME_RE,
@@ -434,8 +433,7 @@ export async function pullRequestKey(
 }
 
 /** Last `n` lines of a log, without control characters and `secrets`, each
- *  line shortened. The secrets go out before the cut, so that a cut cannot
- *  keep a part of one. */
+ *  line shortened. */
 export function logTail(
   text: string,
   n: number,
@@ -444,8 +442,8 @@ export function logTail(
   if (n <= 0) return [];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   while (lines.length && lines[lines.length - 1] === "") lines.pop();
-  return lines.slice(-n).map((l) => {
-    const clean = removeSecrets(
+  return lines.slice(-n).map((l) =>
+    redact(
       // deno-lint-ignore no-control-regex
       l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(
         // deno-lint-ignore no-control-regex
@@ -453,11 +451,9 @@ export function logTail(
         "",
       ),
       secrets,
-    );
-    return clean.length > MAX_LOG_LINE_CHARS
-      ? clean.slice(0, MAX_LOG_LINE_CHARS) + "…"
-      : clean;
-  });
+      MAX_LOG_LINE_CHARS,
+    )
+  );
 }
 
 async function branchExists(

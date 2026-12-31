@@ -95,9 +95,7 @@ export function hasUnresolvedConnection(g: ForgejoConnection): boolean {
 /** A shorter secret is not removed: it would match ordinary text. */
 export const MIN_SECRET_CHARS = 8;
 
-/** Use it on the full text before any cut: a cut can split a secret, and then
- *  no match occurs. */
-export function removeSecrets(text: string, secrets: string[]): string {
+function removeSecrets(text: string, secrets: string[]): string {
   let out = text;
   for (const s of secrets) {
     if (s && s.length >= MIN_SECRET_CHARS) {
@@ -107,10 +105,14 @@ export function removeSecrets(text: string, secrets: string[]): string {
   return out;
 }
 
-export function redact(text: string, secrets: string[]): string {
+export function redact(
+  text: string,
+  secrets: string[],
+  maxChars = MAX_ERROR_TEXT_CHARS,
+): string {
   let out = removeSecrets(text, secrets);
-  if (out.length > MAX_ERROR_TEXT_CHARS) {
-    out = out.slice(0, MAX_ERROR_TEXT_CHARS) + "…";
+  if (out.length > maxChars) {
+    out = out.slice(0, maxChars) + "…";
   }
   return out;
 }
