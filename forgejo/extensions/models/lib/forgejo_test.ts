@@ -109,6 +109,12 @@ Deno.test("redact shortens long texts", () => {
   assertEquals(redact("x".repeat(400), []).length, 301);
 });
 
+Deno.test("redact removes a secret before the cut could split it", () => {
+  const secret = "0123456789abcdef0123456789abcdef01234567";
+  const out = redact("x".repeat(280) + secret, [secret]);
+  assertEquals(out, "x".repeat(280) + "[REDACTED]");
+});
+
 Deno.test("generatePassword gives each character class and is random", () => {
   const a = generatePassword();
   const b = generatePassword();

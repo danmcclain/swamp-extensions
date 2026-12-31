@@ -15,7 +15,7 @@ import {
   WORKFLOW_RE,
   workflowKey,
 } from "./forgejo_repo.ts";
-import type { Fetcher } from "./lib/forgejo.ts";
+import { type Fetcher, MIN_SECRET_CHARS } from "./lib/forgejo.ts";
 
 const TOKEN = "b".repeat(40);
 const globalArgs = { apiUrl: "https://forgejo.test", token: TOKEN };
@@ -195,9 +195,6 @@ Deno.test("logTail keeps the last lines without escapes or control characters", 
   assertEquals(t[2].length, 301);
   assertEquals(logTail(text, 0), []);
 });
-
-/** The shortest secret that redact() removes. */
-const MIN_SECRET_CHARS = 8;
 
 function holdsMinLengthPieceOf(text: string, secret: string): boolean {
   for (let i = 0; i + MIN_SECRET_CHARS <= secret.length; i++) {

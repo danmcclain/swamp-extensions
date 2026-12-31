@@ -92,17 +92,21 @@ export function hasUnresolvedConnection(g: ForgejoConnection): boolean {
   );
 }
 
-/** Remove each secret (8 characters or more) from a text. Use it on the full
- *  text before any cut: a cut can split a secret, and then no match occurs. */
+/** A shorter secret is not removed: it would match ordinary text. */
+export const MIN_SECRET_CHARS = 8;
+
+/** Use it on the full text before any cut: a cut can split a secret, and then
+ *  no match occurs. */
 export function removeSecrets(text: string, secrets: string[]): string {
   let out = text;
   for (const s of secrets) {
-    if (s && s.length >= 8) out = out.split(s).join("[REDACTED]");
+    if (s && s.length >= MIN_SECRET_CHARS) {
+      out = out.split(s).join("[REDACTED]");
+    }
   }
   return out;
 }
 
-/** Remove each secret (8 characters or more) from a text, then shorten it. */
 export function redact(text: string, secrets: string[]): string {
   let out = removeSecrets(text, secrets);
   if (out.length > MAX_ERROR_TEXT_CHARS) {

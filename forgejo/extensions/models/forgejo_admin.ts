@@ -1287,11 +1287,14 @@ function activeChecks(p: ApiProtectionT | null): string[] {
   return p?.enable_status_check ? p.status_check_contexts ?? [] : [];
 }
 
-/** `wantedChecks` is undefined when the run keeps the status checks. */
+const KEEP_CHECKS = "keep";
+/** The status checks to set; an empty list turns them off. */
+type WantedChecks = string[] | typeof KEEP_CHECKS;
+
 function protectionChanges(
   have: ApiProtectionT | null,
   want: EnsureBranchProtectionArgsT,
-  wantedChecks: string[] | undefined,
+  wantedChecks: WantedChecks,
 ): string[] {
   if (!have) return ["createRule"];
   const out: string[] = [];
@@ -1330,7 +1333,7 @@ function protectionChanges(
       !sameSet(have.approvals_whitelist_username, want.approvalsAllowlist)
     ) out.push("approvalsAllowlist");
   }
-  if (wantedChecks !== undefined) {
+  if (wantedChecks !== KEEP_CHECKS) {
     const on = wantedChecks.length > 0;
     if (have.enable_status_check !== on) out.push("statusChecksOn");
     if (on && !sameSet(have.status_check_contexts, wantedChecks)) {
@@ -1346,7 +1349,7 @@ function protectionChanges(
  *  that `checks` names. */
 function protectionBody(
   want: EnsureBranchProtectionArgsT,
-  checks: string[] | undefined,
+  checks: WantedChecks,
 ) {
   const mergeOn = want.mergeAllowlist.length > 0;
   const body: Record<string, unknown> = {
@@ -1369,7 +1372,7 @@ function protectionBody(
     body.enable_approvals_whitelist = want.approvalsAllowlist.length > 0;
     body.approvals_whitelist_username = want.approvalsAllowlist;
   }
-  if (checks !== undefined) {
+  if (checks !== KEEP_CHECKS) {
     body.enable_status_check = checks.length > 0;
     body.status_check_contexts = checks;
   }
@@ -1399,10 +1402,10 @@ async function ensureBranchProtection(
   }
   const sel = await selectRepos(c, args.owner, args.repos, args.exclude);
   blockers.push(...sel.blockers);
-  const checksFor = (repo: string): string[] | undefined =>
+  const checksFor = (repo: string): WantedChecks =>
     args.statusChecks && Object.hasOwn(args.statusChecks, repo)
       ? args.statusChecks[repo]
-      : undefined;
+      : KEEP_CHECKS;
   // A name that is not selected (a typo, or a skipped repository) would
   // leave that repository without the checks the caller wants.
   for (const repo of Object.keys(args.statusChecks ?? {})) {
@@ -1459,8 +1462,8 @@ async function ensureBranchProtection(
       repo,
       created: false,
       changes,
-      statusChecksSet: checks !== undefined,
-      statusCheckContexts: checks ?? activeChecks(have),
+      statusChecksSet: checks !== KEEP_CHECKS,
+      statusCheckContexts: checks === KEEP_CHECKS ? activeChecks(have) : checks,
       state: changes.length ? "planned" : "present",
     });
   }
