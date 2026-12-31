@@ -27,6 +27,7 @@ import {
   getTokenUser,
   hasUnresolvedConnection,
   redact,
+  removeSecrets,
   seg,
   SLUG_RE,
   USERNAME_RE,
@@ -432,17 +433,26 @@ export async function pullRequestKey(
   return `${owner}--${repo}--pr--${readable}-${await sha256Hex8(head)}`;
 }
 
-/** Last `n` lines of a log, without control characters, each line shortened. */
-export function logTail(text: string, n: number): string[] {
+/** Last `n` lines of a log, without control characters and `secrets`, each
+ *  line shortened. The secrets go out before the cut, so that a cut cannot
+ *  keep a part of one. */
+export function logTail(
+  text: string,
+  n: number,
+  secrets: string[] = [],
+): string[] {
   if (n <= 0) return [];
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   while (lines.length && lines[lines.length - 1] === "") lines.pop();
   return lines.slice(-n).map((l) => {
-    // deno-lint-ignore no-control-regex
-    const clean = l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(
+    const clean = removeSecrets(
       // deno-lint-ignore no-control-regex
-      /[\x00-\x08\x0b-\x1f\x7f]/g,
-      "",
+      l.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(
+        // deno-lint-ignore no-control-regex
+        /[\x00-\x08\x0b-\x1f\x7f]/g,
+        "",
+      ),
+      secrets,
     );
     return clean.length > MAX_LOG_LINE_CHARS
       ? clean.slice(0, MAX_LOG_LINE_CHARS) + "…"
@@ -943,9 +953,9 @@ async function waitRun(
             raw: true,
           }, [200, 206]);
           // The job log should not hold this token; remove it if it does.
-          lines = logTail(String(l.body ?? ""), args.logTailLines).map((x) =>
-            x.split(ctx.globalArgs.token).join("[REDACTED]")
-          );
+          lines = logTail(String(l.body ?? ""), args.logTailLines, [
+            ctx.globalArgs.token,
+          ]);
         } catch (err) {
           lines = [
             `(log not read: ${

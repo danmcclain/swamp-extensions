@@ -196,6 +196,22 @@ Deno.test("logTail keeps the last lines without escapes or control characters", 
   assertEquals(logTail(text, 0), []);
 });
 
+/** True when the text holds 8 or more characters of the secret in sequence. */
+function holdsPartOf(text: string, secret: string): boolean {
+  for (let i = 0; i + 8 <= secret.length; i++) {
+    if (text.includes(secret.slice(i, i + 8))) return true;
+  }
+  return false;
+}
+
+Deno.test("logTail removes a secret that the 300-character cut would split", () => {
+  const secret = "0123456789abcdef0123456789abcdef01234567";
+  const t = logTail("x".repeat(280) + secret + " end\n", 1, [secret]);
+  assertEquals(t.length, 1);
+  assertFalse(holdsPartOf(t[0], secret));
+  assertStringIncludes(t[0], "[REDACTED]");
+});
+
 Deno.test("waitRun arguments need runId, or headSha and event", () => {
   const schema = model.methods.waitRun.arguments;
   const base = { owner: "dmc", repo: "my-app", workflow: "images.yml" };
@@ -642,6 +658,27 @@ Deno.test("waitRun fails on a failed run and keeps the failed job's log tail", a
   assertEquals(logs[0].name, "root");
   assertEquals(logs[0].lines[0], "sudo -n does not give root");
   assertEquals(logs[0].lines[1], "[REDACTED]");
+});
+
+Deno.test("waitRun keeps no part of the token when the line cut splits it", async () => {
+  const { fj, context, getWrittenResources } = setup();
+  withRunStatesThenLast(fj, 120, ["failure"]);
+  withJobs(fj, 120, [{ id: 301, name: "root", status: "failure" }]);
+  fj.overrideRoute(
+    /^GET \/repos\/dmc\/my-app\/actions\/jobs\/301\/logs$/,
+    () => ({ status: 200, text: `${"x".repeat(280)}${TOKEN} end\n` }),
+  );
+  await assertRejects(
+    () =>
+      model.methods.waitRun.execute(
+        { ...waitArgs, runId: 120, _fetch: fj.fetcher, ...sleepDrivenClock() },
+        context,
+      ),
+    Error,
+  );
+  const stored = JSON.stringify(getWrittenResources()[0].data);
+  assertFalse(holdsPartOf(stored, TOKEN));
+  assertStringIncludes(stored, "[REDACTED]");
 });
 
 Deno.test("waitRun with requireSuccess false records a failure without failing", async () => {
