@@ -101,6 +101,10 @@ async function adminCallerBlockers(c: ForgejoClient): Promise<string[]> {
   if (!me.is_admin) {
     b.push(`the token's user ${me.login} is not a site administrator`);
   }
+  if (!me.active) b.push(`the token's user ${me.login} is not active`);
+  if (me.prohibit_login) {
+    b.push(`the token's user ${me.login} has prohibit_login set`);
+  }
   return b;
 }
 
@@ -1865,7 +1869,8 @@ export const model = {
         Promise.resolve(validateConnection(context.globalArgs)),
     },
     "token-is-admin": {
-      description: "The token is accepted and belongs to a site administrator",
+      description:
+        "The token is accepted and belongs to an active site administrator that can log in",
       labels: ["live"],
       execute: async (context: { globalArgs: ForgejoConnection }) => {
         const g = context.globalArgs;

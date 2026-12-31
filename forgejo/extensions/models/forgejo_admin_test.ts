@@ -480,6 +480,47 @@ Deno.test("ensureUser blocks when the token is not a site administrator", async 
   );
 });
 
+Deno.test("ensureUser blocks when the token's admin is not active or cannot log in", async () => {
+  const cases: [Partial<FakeUser>, string][] = [
+    [{ active: false }, "dmc is not active"],
+    [{ prohibit_login: true }, "dmc has prohibit_login set"],
+  ];
+  for (const [change, blocker] of cases) {
+    const { fj, context, getWrittenResources } = setup();
+    Object.assign(fj.users.get("dmc")!, change);
+    await assertRejects(
+      () =>
+        model.methods.ensureUser.execute(
+          { ...userArgs, dryRun: false, _fetch: fj.fetcher },
+          context,
+        ),
+      Error,
+      "blocked",
+    );
+    assertEquals(fj.writes(), []);
+    assertStringIncludes(
+      String(getWrittenResources()[0].data.blockers),
+      blocker,
+    );
+  }
+});
+
+Deno.test("check token-is-admin fails for an admin that is not active", async () => {
+  const fj = new FakeForgejo();
+  fj.users.get("dmc")!.active = false;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch =
+    ((input: string | URL | Request, init?: RequestInit) =>
+      fj.fetcher(String(input), init ?? {})) as typeof fetch;
+  try {
+    const r = await model.checks["token-is-admin"].execute({ globalArgs });
+    assertFalse(r.pass);
+    assertStringIncludes(String(r.errors), "is not active");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 Deno.test("ensureUser fails when the check after the run differs, password kept", async () => {
   const { fj, context, getWrittenResources } = setup();
   fj.faults.ignoreRestricted = true;

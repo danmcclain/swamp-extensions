@@ -41,7 +41,8 @@ All `@dmc/forgejo/admin` methods:
   blocker, and fail (also in a dry run), so a workflow stops there.
 - refuse to manage a site administrator, an account with `prohibit_login`
   (Forgejo also refuses API tokens for such an account) and an inactive account.
-- need a token whose user is a site administrator (the `token-is-admin` check).
+- need a token whose user is an active site administrator that can log in (the
+  `token-is-admin` check).
 
 ## Secrets
 
