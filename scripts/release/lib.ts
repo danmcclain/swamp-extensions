@@ -81,14 +81,24 @@ export async function run(
   options: {
     cwd?: string;
     env?: Record<string, string>;
+    /** Variables of this process's environment that the command must not get. */
+    unsetEnv?: string[];
     stdin?: string;
     signal?: AbortSignal;
   } = {},
 ): Promise<Command> {
+  // Deno adds `env` to this process's environment; only clearEnv can drop one.
+  const unset = options.unsetEnv ?? [];
+  const inherited = unset.length
+    ? Object.fromEntries(
+      Object.entries(Deno.env.toObject()).filter(([k]) => !unset.includes(k)),
+    )
+    : {};
   const child = new Deno.Command(cmd, {
     args,
     cwd: options.cwd,
-    env: options.env,
+    env: unset.length ? { ...inherited, ...options.env } : options.env,
+    clearEnv: unset.length > 0,
     signal: options.signal,
     stdin: options.stdin === undefined ? "null" : "piped",
     stdout: "piped",

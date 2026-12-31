@@ -273,3 +273,20 @@ Deno.test("sourceHash: changes with a file, not with the changelog", () =>
     );
     await assert.rejects(sourceHash("HEAD", "none"));
   }));
+
+Deno.test("run: unsetEnv drops a variable and keeps the rest", async () => {
+  Deno.env.set("RUN_TEST_DROP", "x");
+  Deno.env.set("RUN_TEST_KEEP", "k");
+  try {
+    const out = await run("sh", [
+      "-c",
+      'echo "${RUN_TEST_DROP-none} $RUN_TEST_KEEP $RUN_TEST_ADD"',
+    ], { env: { RUN_TEST_ADD: "a" }, unsetEnv: ["RUN_TEST_DROP"] });
+    assert.equal(out.stdout.trim(), "none k a");
+    const plain = await run("sh", ["-c", 'echo "$RUN_TEST_DROP"']);
+    assert.equal(plain.stdout.trim(), "x");
+  } finally {
+    Deno.env.delete("RUN_TEST_DROP");
+    Deno.env.delete("RUN_TEST_KEEP");
+  }
+});

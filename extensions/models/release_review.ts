@@ -280,7 +280,14 @@ async function dryRun(dir: string, reports: string): Promise<DryRun> {
     "manifest.yaml",
     "--dry-run",
     "--json",
-  ], { cwd: dir, env: { SWAMP_EXTENSION_REVIEW_DIR: reports } });
+  ], {
+    cwd: dir,
+    env: { SWAMP_EXTENSION_REVIEW_DIR: reports },
+    // The extension's own .swamp.yaml has no datastore. One from the shell
+    // (the root's shared store) makes swamp install it first and print those
+    // events too, so the output is no longer one JSON document.
+    unsetEnv: ["SWAMP_DATASTORE"],
+  });
   if (out.code !== 0) {
     throw new Error(`the dry run failed:\n${out.stderr || out.stdout}`);
   }
