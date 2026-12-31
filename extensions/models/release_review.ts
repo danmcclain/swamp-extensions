@@ -1,12 +1,14 @@
 /**
  * `@dmc/release-review`: reviews one extension of this repository before its
  * release. Only for this repository; it is not published. The workflow
- * `review-release` runs four methods in order:
+ * `review-release` runs three steps in order:
  *
  * - `prepare` checks the release rules and does swamp's dry run.
- * - `comments` asks a separate claude process about each comment that the
- *   change adds or changes. It only reports, and never stops a release.
- * - `review` starts a separate claude process and saves its verdicts.
+ * - `commentsAndReview` runs `comments`, then `review`, in one step, so the
+ *   workflow reads the reviewer's token once:
+ *   - `comments` asks a separate claude process about each comment that the
+ *     change adds or changes. It only reports, and never stops a release.
+ *   - `review` starts a separate claude process and saves its verdicts.
  * - `record` adds the review to the local `reviews` branch, passed or not, and
  *   fails when it did not pass.
  *
@@ -88,6 +90,9 @@ const CommentsSchema = z.object({
   durationMs: z.number().optional(),
   costUsd: z.number().optional().describe("claude's own estimate"),
   turns: z.number().optional(),
+  preparedAt: z.string().optional().describe(
+    "The candidate it reviewed; a resume of the same run keeps it",
+  ),
 });
 type Comments = z.infer<typeof CommentsSchema>;
 
@@ -107,6 +112,7 @@ const CandidateSchema = z.object({
     "Open findings of stopped reviews of this release, before this code",
   ),
   swampVersion: z.string(),
+  preparedAt: z.string().optional(),
 });
 type Candidate = z.infer<typeof CandidateSchema>;
 
@@ -546,6 +552,7 @@ async function prepare(
       warnings: warningKeys(dry, dir),
       earlier: await openFindings(extension, latest),
       swampVersion: (await run("swamp", ["--version"])).stdout.trim(),
+      preparedAt: new Date().toISOString(),
     } satisfies Candidate;
   });
   context.logger.info("{name} {to}: {count} topics, changes since {since}", {
@@ -649,12 +656,31 @@ async function prepared(extension: string, context: Ctx): Promise<Candidate> {
   return c;
 }
 
+/** True when `saved` is the comment review of this very candidate: a resume of
+ *  the run that prepared it. A new run prepares again and so reviews again. */
+export function commentsOfCandidate(
+  saved: Comments | null,
+  c: Candidate,
+): boolean {
+  return c.preparedAt !== undefined && saved?.preparedAt === c.preparedAt &&
+    saved.commit === c.commit && saved.sourceHash === c.sourceHash;
+}
+
 async function comments(
   { extension, claudeToken }: { extension: string; claudeToken?: string },
   context: Ctx,
 ) {
   useRepo(context.repoDir);
   const c = await prepared(extension, context);
+  return { dataHandles: [await reviewComments(c, claudeToken, context)] };
+}
+
+async function reviewComments(
+  c: Candidate,
+  claudeToken: string | undefined,
+  context: Ctx,
+) {
+  const extension = c.extension;
   const result = await askComments(
     {
       extension,
@@ -666,18 +692,34 @@ async function comments(
     claudeToken,
     context,
   );
-  return {
-    dataHandles: [
-      await context.writeResource(
-        "comments",
-        "comments",
-        {
-          ...result,
-          sourceHash: c.sourceHash,
-        } satisfies Comments,
-      ),
-    ],
-  };
+  return await context.writeResource(
+    "comments",
+    "comments",
+    {
+      ...result,
+      sourceHash: c.sourceHash,
+      preparedAt: c.preparedAt,
+    } satisfies Comments,
+  );
+}
+
+/** The comment review, then the release review, in one step: the workflow
+ *  reads the reviewer's token once. Each review is its own claude process. */
+async function commentsAndReview(
+  { extension, claudeToken }: { extension: string; claudeToken?: string },
+  context: Ctx,
+) {
+  useRepo(context.repoDir);
+  const c = await prepared(extension, context);
+  const saved = await context.readResource("comments") as Comments | null;
+  const handles = [];
+  if (commentsOfCandidate(saved, c)) {
+    context.logger.info("The comment review of this run is done already");
+  } else {
+    handles.push(await reviewComments(c, claudeToken, context));
+  }
+  handles.push(await reviewRelease(c, claudeToken, context));
+  return { dataHandles: handles };
 }
 
 /** Every comment in the extension's folder at HEAD, not only the changed ones.
@@ -808,6 +850,15 @@ async function review(
 ) {
   useRepo(context.repoDir);
   const c = await prepared(extension, context);
+  return { dataHandles: [await reviewRelease(c, claudeToken, context)] };
+}
+
+async function reviewRelease(
+  c: Candidate,
+  claudeToken: string | undefined,
+  context: Ctx,
+) {
+  const extension = c.extension;
   // The prompt comes from main: a branch cannot change how it is judged. Only
   // before the first merge of this file is it not there yet.
   const prompt = await show(c.base, PROMPT) ?? await show(c.commit, PROMPT);
@@ -855,16 +906,12 @@ async function review(
       scenario: f.scenario,
     });
   }
-  return {
-    dataHandles: [
-      await context.writeResource("review", "review", {
-        passed: problems.length === 0,
-        problems,
-        record,
-        ...usage,
-      }),
-    ],
-  };
+  return await context.writeResource("review", "review", {
+    passed: problems.length === 0,
+    problems,
+    record,
+    ...usage,
+  });
 }
 
 async function record({ extension }: { extension: string }, context: Ctx) {
@@ -937,7 +984,7 @@ const extensionArg = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/)
 
 export const model = {
   type: "@dmc/release-review",
-  version: "2026.12.30.1",
+  version: "2026.12.31.1",
   resources: {
     candidate: {
       description: "The release to review: commit, hashes and review topics",
@@ -1020,6 +1067,18 @@ export const model = {
           ),
       }),
       execute: review,
+    },
+    commentsAndReview: {
+      description:
+        "Run comments, then review, each a separate claude process, with one read of the token. A resume keeps a finished comment review",
+      arguments: z.object({
+        extension: extensionArg,
+        claudeToken: z.string().min(1).optional().meta({ sensitive: true })
+          .describe(
+            "The reviewer's login (from `claude setup-token`), for this process only. Without it, claude uses the login of the shell",
+          ),
+      }),
+      execute: commentsAndReview,
     },
     record: {
       description:

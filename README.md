@@ -106,18 +106,21 @@ number cannot be used again, so do live tests before it.
    git push origin reviews
    ```
 
-The workflow uses your own `swamp` and `claude` logins, and has four steps:
+The workflow uses your own `swamp` and `claude` logins, and has three steps:
 
 - `prepare` checks the release rules and does swamp's dry run.
-- `comments` starts a separate `claude` process with read access only. It gives
-  each comment that the change adds or changes a verdict: `remove` (it repeats
-  the code or is out of date), `fix-code` (it explains code that should change
-  instead), `encode` (a rule that a type, test or check can enforce) or `keep`
-  (a fact, a decision or a header that the code cannot show). It only reports,
-  and never stops a release; its prompt is `scripts/release/comment-prompt.md`.
-- `review` starts a separate `claude` process with read access only. It reviews
-  the change since the last published version against swamp's review topics.
-  It does not see the comment findings.
+- `review` does the comment review, then the release review. Each one is a
+  separate `claude` process with read access only. If the release review fails,
+  `swamp workflow resume review-release --run <id>` keeps the comment review of
+  that run and does only the release review again.
+  - The comment review gives each comment that the change adds or changes a
+    verdict: `remove` (it repeats the code or is out of date), `fix-code` (it
+    explains code that should change instead), `encode` (a rule that a type,
+    test or check can enforce) or `keep` (a fact, a decision or a header that
+    the code cannot show). It only reports, and never stops a release; its
+    prompt is `scripts/release/comment-prompt.md`.
+  - The release review looks at the change since the last published version
+    against swamp's review topics. It does not see the comment findings.
 - `record` adds the result, with the comment findings, to the local branch
   `reviews`. A critical or high finding fails here; a medium one and the comment
   findings only show in the pull request.
@@ -136,13 +139,13 @@ An agent never runs `accept` without dmc's own words for the reason. Push
 `reviews` after a stop too: then the pull request shows why it waits.
 
 The reviewer's `claude` login comes from the 1Password vault `infra` (item
-`Claude token`, made with `claude setup-token`). The workflow reads it, and
-only the `claude` processes of the `comments` and `review` steps get it, as
+`Claude token`, made with `claude setup-token`). The workflow reads it once, in
+the `review` step, and only the two `claude` processes of that step get it, as
 `CLAUDE_CODE_OAUTH_TOKEN`. So the review works from any shell, an agent's too:
-1Password asks you to approve each swamp process that reads it. The vault needs
-`@swamp/1password`, which this repository's lockfile pulls in; run
-`swamp extension install` once in a new checkout. When the token expires, make
-a new one with `claude setup-token` and replace it in the item.
+1Password asks you to approve it once a run. The vault needs `@swamp/1password`,
+which this repository's lockfile pulls in; run `swamp extension install` once in
+a new checkout. When the token expires, make a new one with `claude setup-token`
+and replace it in the item.
 
 swamp keeps the last 50 reviews of an extension, passed or not, with their
 findings, time and cost. Without more setup, that data stays in the checkout
@@ -155,8 +158,8 @@ checkout, which git does not track (add it to `.git/info/exclude`):
 SWAMP_DATASTORE = '@swamp/s3-datastore:{"bucket":"<bucket>","prefix":"swamp-extensions","region":"us-east-1"}'
 ```
 
-Run `mise trust` once in each checkout that has the file. A worktree outside
-the root needs its own copy. The lockfile pins `@swamp/s3-datastore`, so
+Run `mise trust` once in each checkout that has the file. A worktree outside the
+root needs its own copy. The lockfile pins `@swamp/s3-datastore`, so
 `swamp extension install` gets it. One machine writes at a time. Nothing in this
 repository names the bucket, and the extension folders have their own
 `.swamp.yaml`, with no datastore, so what you publish never names it either.

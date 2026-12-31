@@ -12,6 +12,7 @@ import {
   auditBatches,
   batchDiff,
   checkComments,
+  commentsOfCandidate,
   decide,
   model,
   reviewerEnv,
@@ -270,6 +271,47 @@ Deno.test("the comment reviewer's token is sensitive too", () => {
   const args = model.methods.comments.arguments;
   assert.equal(args.shape.claudeToken.meta()?.sensitive, true);
   assert.deepEqual(args.parse({ extension: "patch" }), { extension: "patch" });
+});
+
+Deno.test("commentsAndReview keeps only the comment review of the same prepare", () => {
+  const args = model.methods.commentsAndReview.arguments;
+  assert.equal(args.shape.claudeToken.meta()?.sensitive, true);
+  const c = {
+    extension: "a",
+    name: "@dmc/a",
+    from: null,
+    to: "2026.12.31.1",
+    commit: "c",
+    since: "origin/main",
+    base: "origin/main",
+    sourceHash: "h",
+    contentHash: "0".repeat(64),
+    topics: [],
+    warnings: [],
+    earlier: [],
+    swampVersion: "s",
+    preparedAt: "t1",
+  };
+  const saved = {
+    extension: "a",
+    commit: "c",
+    sourceHash: "h",
+    model: "m",
+    reviewedAt: "t2",
+    findings: [],
+    preparedAt: "t1",
+  };
+  assert.equal(commentsOfCandidate(saved, c), true);
+  assert.equal(commentsOfCandidate(null, c), false);
+  // A new run prepares again: its comments are reviewed again.
+  assert.equal(commentsOfCandidate(saved, { ...c, preparedAt: "t3" }), false);
+  assert.equal(commentsOfCandidate({ ...saved, commit: "d" }, c), false);
+  assert.equal(commentsOfCandidate({ ...saved, sourceHash: "g" }, c), false);
+  // Data from before this version has no time: it is never kept.
+  const { preparedAt: _, ...old } = saved;
+  assert.equal(commentsOfCandidate(old, c), false);
+  const { preparedAt: __, ...oldCandidate } = c;
+  assert.equal(commentsOfCandidate(old, oldCandidate), false);
 });
 
 Deno.test("auditComments needs no release, and its token is sensitive", () => {
