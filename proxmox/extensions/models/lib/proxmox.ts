@@ -409,6 +409,10 @@ export async function pveCall(
   return response.json()?.data;
 }
 
+export function isLoopbackOrLinkLocal(ipv4: string): boolean {
+  return ipv4.startsWith("127.") || ipv4.startsWith("169.254.");
+}
+
 /**
  * Pick the first routable IPv4 address from QEMU guest-agent interfaces,
  * skipping loopback and link-local addresses.
@@ -422,7 +426,7 @@ export function pickGuestIpv4(interfaces: unknown): string | null {
       if (ip?.["ip-address-type"] !== "ipv4" || typeof addr !== "string") {
         continue;
       }
-      if (addr.startsWith("127.") || addr.startsWith("169.254.")) continue;
+      if (isLoopbackOrLinkLocal(addr)) continue;
       return addr;
     }
   }

@@ -20,7 +20,9 @@ import {
   dropRemovedAuthArgs,
   fetchWithCurl,
   hasUnresolvedAuth,
+  isLoopbackOrLinkLocal,
   nodePath,
+  pickGuestIpv4,
   POOL_NAME_RE,
   ProxmoxConnectionArgs,
   pveCall,
@@ -631,13 +633,12 @@ export function parseClusterGuests(
     .sort((a, b) => a.vmid - b.vmid);
 }
 
-/** First non-loopback IPv4 from an LXC /interfaces payload. */
 export function pickLxcIpv4(interfaces: unknown): string | null {
   if (!Array.isArray(interfaces)) return null;
   for (const i of interfaces) {
     if (!i || i.name === "lo") continue;
     const ip = String(i.inet ?? "").split("/")[0];
-    if (ip && !ip.startsWith("127.")) return ip;
+    if (ip && !isLoopbackOrLinkLocal(ip)) return ip;
   }
   return null;
 }
@@ -1566,21 +1567,6 @@ function formBody(fields: Record<string, string>): string {
   return new URLSearchParams(fields).toString();
 }
 
-/** First non-loopback IPv4 from a QEMU guest-agent payload. */
-function pickQemuIpv4(result: unknown): string | null {
-  if (!Array.isArray(result)) return null;
-  for (const i of result) {
-    for (const a of i?.["ip-addresses"] ?? []) {
-      const ip = a?.["ip-address"];
-      if (
-        a?.["ip-address-type"] === "ipv4" && typeof ip === "string" &&
-        !ip.startsWith("127.")
-      ) return ip;
-    }
-  }
-  return null;
-}
-
 async function guestIp(
   g: NodeGlobalArgs,
   auth: Awaited<ReturnType<typeof resolveAuth>>,
@@ -1602,7 +1588,7 @@ async function guestIp(
     if (!res.ok) return null;
     const data = res.json()?.data;
     return guest.type === "qemu"
-      ? pickQemuIpv4(data?.result)
+      ? pickGuestIpv4(data?.result)
       : pickLxcIpv4(data);
   } catch {
     return null; // no agent / not reachable: no IP

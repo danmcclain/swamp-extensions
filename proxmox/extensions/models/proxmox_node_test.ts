@@ -160,6 +160,9 @@ Deno.test("listGuests lists qemu + lxc with IPs from each guest's node", async (
             name: "eth0",
             "ip-addresses": [{
               "ip-address-type": "ipv4",
+              "ip-address": "169.254.10.11",
+            }, {
+              "ip-address-type": "ipv4",
               "ip-address": "192.0.2.11",
             }],
           },
@@ -167,10 +170,11 @@ Deno.test("listGuests lists qemu + lxc with IPs from each guest's node", async (
       },
     },
     "GET /nodes/pve2/lxc/200/interfaces": {
-      data: [{ name: "lo", inet: "127.0.0.1/8" }, {
-        name: "eth0",
-        inet: "192.0.2.20/24",
-      }],
+      data: [
+        { name: "lo", inet: "127.0.0.1/8" },
+        { name: "eth1", inet: "169.254.0.20/16" },
+        { name: "eth0", inet: "192.0.2.20/24" },
+      ],
     },
   });
   await withMockedCommand(

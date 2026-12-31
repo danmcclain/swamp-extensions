@@ -14,6 +14,7 @@ import {
   dropRemovedAuthArgs,
   fetchWithCurl,
   hasUnresolvedAuth,
+  isLoopbackOrLinkLocal,
   resolveAuth,
   waitForTask,
 } from "./proxmox.ts";
@@ -336,4 +337,13 @@ Deno.test("resolveAuth does not echo a malformed tokenId, which may be the secre
   );
   assertFalse(err.message.includes(TOKEN_SECRET));
   assertStringIncludes(err.message, "user@realm!tokenname");
+});
+
+Deno.test("isLoopbackOrLinkLocal: only 127/8 and 169.254/16", () => {
+  for (const ip of ["127.0.0.1", "127.1.2.3", "169.254.0.1", "169.254.255.9"]) {
+    assertEquals(isLoopbackOrLinkLocal(ip), true, ip);
+  }
+  for (const ip of ["10.0.10.5", "192.168.1.2", "169.25.0.1", "1.127.0.1"]) {
+    assertEquals(isLoopbackOrLinkLocal(ip), false, ip);
+  }
 });
